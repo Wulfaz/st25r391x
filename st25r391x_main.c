@@ -22,6 +22,16 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/version.h>
+
+/* Timer API renames: timer_delete_sync() (6.2, del_timer_sync() removed in
+ * 6.15) and timer_container_of() (6.16, replaces from_timer()). */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
+#define timer_delete_sync(timer) del_timer_sync(timer)
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 16, 0)
+#define timer_container_of(var, callback_timer, timer_fieldname) \
+	from_timer(var, callback_timer, timer_fieldname)
+#endif
 #include <linux/platform_device.h>
 #include <linux/of_device.h>
 #include <linux/fs.h>
@@ -373,7 +383,7 @@ static void st25r391x_do_poll(struct work_struct *work)
 
 static void st25r391x_polling_timer_cb(struct timer_list *t)
 {
-	struct st25r391x_i2c_data *priv = from_timer(priv, t, polling_timer);
+	struct st25r391x_i2c_data *priv = timer_container_of(priv, t, polling_timer);
 	if (priv->opened) {
 		schedule_work(&priv->polling_work);
 	}
@@ -381,19 +391,19 @@ static void st25r391x_polling_timer_cb(struct timer_list *t)
 
 static void restart_polling_timer(struct st25r391x_i2c_data *priv)
 {
-	del_timer_sync(&priv->polling_timer);
+	timer_delete_sync(&priv->polling_timer);
 	mod_timer(&priv->polling_timer,
 		  jiffies + HZ / POLLING_TIMEOUT_SECS_DIV);
 }
 
 static void stop_polling_timer(struct st25r391x_i2c_data *priv)
 {
-	del_timer_sync(&priv->polling_timer);
+	timer_delete_sync(&priv->polling_timer);
 }
 
 static void trigger_polling_work(struct st25r391x_i2c_data *priv)
 {
-	del_timer_sync(&priv->polling_timer);
+	timer_delete_sync(&priv->polling_timer);
 	if (priv->opened) {
 		schedule_work(&priv->polling_work);
 	}
@@ -900,7 +910,7 @@ static void st25r391x_i2c_remove(struct i2c_client *client)
 		unregister_chrdev_region(priv->chrdev, 2);
 	}
 
-	del_timer_sync(&priv->polling_timer);
+	timer_delete_sync(&priv->polling_timer);
 	cancel_work_sync(&priv->polling_work);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6,0,0)
