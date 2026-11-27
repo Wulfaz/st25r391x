@@ -20,6 +20,14 @@ CFLAGS_st25r391x_i2c.o += -std=gnu11 -Wno-vla
 all:
 	make -C /lib/modules/$(KERNELRELEASE)/build M=$(PWD) modules
 
+# Kernel 6.18 headers no longer build X.dtbo from X-overlay.dts: use dtc.
+ifeq ($(firstword $(subst ., ,$(KERNELRELEASE))),6)
+all: st25r391x.dtbo
+
+st25r391x.dtbo: st25r391x-overlay.dts
+	dtc -I dts -O dtb -o $@ $<
+endif
+
 clean:
 	make -C /lib/modules/$(KERNELRELEASE)/build M=$(PWD) clean
 
