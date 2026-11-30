@@ -96,7 +96,7 @@ static int st25r391x_i2c_probe(struct i2c_client *i2c,
 #else
 static int st25r391x_i2c_probe(struct i2c_client *i2c);
 #endif
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6,0,0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6,1,0)
 static int st25r391x_i2c_remove(struct i2c_client *client);
 #else
 static void st25r391x_i2c_remove(struct i2c_client *client);
@@ -878,7 +878,7 @@ static int st25r391x_i2c_probe(struct i2c_client *i2c)
 	return 0;
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6,0,0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6,1,0)
 static int st25r391x_i2c_remove(struct i2c_client *client)
 #else
 static void st25r391x_i2c_remove(struct i2c_client *client)
@@ -903,7 +903,7 @@ static void st25r391x_i2c_remove(struct i2c_client *client)
 	del_timer_sync(&priv->polling_timer);
 	cancel_work_sync(&priv->polling_work);
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6,0,0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6,1,0)
 	return 0;
 #endif
 }
