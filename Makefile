@@ -14,6 +14,15 @@ else
 	always-y := $(dtbo-y)
 endif
 
+# Bookworm+: the firmware partition is /boot/firmware and /boot/config.txt is a
+# symlink to it. sed -i on the symlink would replace it with a regular file that
+# the firmware never reads, so edit the real file.
+ifeq ($(wildcard /boot/firmware/config.txt),)
+    BOOT_CONFIG := /boot/config.txt
+else
+    BOOT_CONFIG := /boot/firmware/config.txt
+endif
+
 CFLAGS_st25r391x.o += -std=gnu11 -Wno-vla
 CFLAGS_st25r391x_i2c.o += -std=gnu11 -Wno-vla
 
@@ -36,9 +45,9 @@ install: st25r391x.ko st25r391x.dtbo
 	install -o root -m 644 st25r391x.ko /lib/modules/$(KERNELRELEASE)/kernel/input/misc/
 	depmod -a $(KERNELRELEASE)
 	install -o root -m 644 st25r391x.dtbo /boot/overlays/
-	sed /boot/config.txt -i -e "s/^#dtparam=i2c_arm=on/dtparam=i2c_arm=on/"
-	grep -q -E "^dtparam=i2c_arm=on" /boot/config.txt || printf "dtparam=i2c_arm=on\n" >> /boot/config.txt
-	sed /boot/config.txt -i -e "s/^#dtoverlay=st25r391x/dtoverlay=st25r391x/"
-	grep -q -E "^dtoverlay=st25r391x" /boot/config.txt || printf "dtoverlay=st25r391x\n" >> /boot/config.txt
+	sed $(BOOT_CONFIG) -i -e "s/^#dtparam=i2c_arm=on/dtparam=i2c_arm=on/"
+	grep -q -E "^dtparam=i2c_arm=on" $(BOOT_CONFIG) || printf "dtparam=i2c_arm=on\n" >> $(BOOT_CONFIG)
+	sed $(BOOT_CONFIG) -i -e "s/^#dtoverlay=st25r391x/dtoverlay=st25r391x/"
+	grep -q -E "^dtoverlay=st25r391x" $(BOOT_CONFIG) || printf "dtoverlay=st25r391x\n" >> $(BOOT_CONFIG)
 
 .PHONY: all clean install

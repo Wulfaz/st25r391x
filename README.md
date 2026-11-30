@@ -40,7 +40,8 @@ Compile and install with
     make
     sudo make install
 
-Makefile will automatically edit /boot/config.txt and add/enable if required
+Makefile will automatically edit /boot/config.txt (/boot/firmware/config.txt on
+Bookworm and later) and add/enable if required
 the following params and overlays:
 
     dtparam=i2c_arm=on
