@@ -419,7 +419,9 @@ static int st25r391x_open(struct inode *inode, struct file *file)
 	priv = container_of(inode->i_cdev, struct st25r391x_i2c_data, cdev);
 	file->private_data = priv;
 
+	mutex_lock(&priv->command_lock);
 	if (priv->opened) {
+		mutex_unlock(&priv->command_lock);
 		return -EBUSY;
 	}
 	priv->opened = 1;
@@ -428,6 +430,7 @@ static int st25r391x_open(struct inode *inode, struct file *file)
 	priv->read_buffer_head = 0;
 	priv->read_buffer_tail = 0;
 	priv->mode = mode_idle;
+	mutex_unlock(&priv->command_lock);
 
 	return 0;
 }
@@ -436,10 +439,20 @@ static int st25r391x_release(struct inode *inode, struct file *file)
 {
 	struct st25r391x_i2c_data *priv;
 	priv = container_of(inode->i_cdev, struct st25r391x_i2c_data, cdev);
-	priv->opened = 0;
 
-	cancel_work_sync(&priv->polling_work);
+	mutex_lock(&priv->command_lock);
+	priv->opened = 0; // the timer no longer schedules the work
+	priv->mode = mode_idle;
+	mutex_unlock(&priv->command_lock);
 	stop_polling_timer(priv);
+	cancel_work_sync(&priv->polling_work);
+	stop_polling_timer(priv); // the work may have restarted it
+
+	// Do not leave the RF field on when the client goes away.
+	mutex_lock(&priv->command_lock);
+	if (priv->field_on)
+		(void)st25r391x_turn_field_off(priv);
+	mutex_unlock(&priv->command_lock);
 
 	return 0;
 }
@@ -450,13 +463,14 @@ static ssize_t st25r391x_read(struct file *file, char __user *buffer,
 	struct st25r391x_i2c_data *priv =
 		(struct st25r391x_i2c_data *)file->private_data;
 	int read_count = 0;
-	spin_lock(&priv->consumer_lock);
+	// Wait without holding a lock: a spinlock must not be held while
+	// sleeping (wait_event, copy_to_user).
 	if (wait_event_interruptible(priv->read_wq,
-				     priv->read_buffer_head !=
-					     priv->read_buffer_tail)) {
-		spin_unlock(&priv->consumer_lock);
+				     READ_ONCE(priv->read_buffer_head) !=
+					     READ_ONCE(priv->read_buffer_tail)))
 		return -ERESTARTSYS;
-	}
+	if (mutex_lock_interruptible(&priv->read_lock))
+		return -ERESTARTSYS;
 	/* Read index before reading contents at that index. */
 	while (len > 0) {
 		unsigned long head = smp_load_acquire(&priv->read_buffer_head);
@@ -478,7 +492,7 @@ static ssize_t st25r391x_read(struct file *file, char __user *buffer,
 			break;
 		}
 	}
-	spin_unlock(&priv->consumer_lock);
+	mutex_unlock(&priv->read_lock);
 	if (read_count > 0) {
 		*ppos += read_count;
 	}
@@ -703,11 +717,18 @@ static ssize_t st25r391x_write(struct file *file, const char __user *buffer,
 	if (len == 0) {
 		return 0;
 	}
-	mutex_lock(&priv->command_lock);
-	if (wait_event_interruptible(priv->write_wq,
-				     priv->running_command == 0)) {
+	// Wait for the running command without holding command_lock: the
+	// polling work needs it to finish the command.
+	for (;;) {
+		if (mutex_lock_interruptible(&priv->command_lock))
+			return -ERESTARTSYS;
+		if (!priv->running_command)
+			break;
 		mutex_unlock(&priv->command_lock);
-		return -ERESTARTSYS;
+		if (wait_event_interruptible(
+			    priv->write_wq,
+			    READ_ONCE(priv->running_command) == 0))
+			return -ERESTARTSYS;
 	}
 	do {
 		u16 payload_len = 0;
@@ -763,12 +784,11 @@ static unsigned int st25r391x_poll(struct file *file, poll_table *wait)
 
 	poll_wait(file, &priv->read_wq, wait);
 	poll_wait(file, &priv->write_wq, wait);
-	spin_lock(&priv->consumer_lock);
-	if (priv->read_buffer_head != priv->read_buffer_tail) {
+	if (READ_ONCE(priv->read_buffer_head) !=
+	    READ_ONCE(priv->read_buffer_tail)) {
 		mask |= POLLIN | POLLRDNORM;
 	}
-	spin_unlock(&priv->consumer_lock);
-	if (priv->running_command == 0) {
+	if (READ_ONCE(priv->running_command) == 0) {
 		mask |= POLLOUT | POLLWRNORM;
 	}
 
@@ -894,6 +914,14 @@ static int st25r391x_i2c_probe(struct i2c_client *i2c)
 	i2c_set_clientdata(i2c, priv);
 	priv->i2c = i2c;
 
+	// Everything the file operations and remove() use is ready before
+	// /dev/nfc0 appears.
+	spin_lock_init(&priv->producer_lock);
+	mutex_init(&priv->read_lock);
+	mutex_init(&priv->command_lock);
+	init_waitqueue_head(&priv->read_wq);
+	init_waitqueue_head(&priv->write_wq);
+	INIT_WORK(&priv->polling_work, st25r391x_do_poll);
 	timer_setup(&priv->polling_timer, st25r391x_polling_timer_cb, 0);
 
 	// Register device.
@@ -942,13 +970,6 @@ static int st25r391x_i2c_probe(struct i2c_client *i2c)
 		return err;
 	}
 
-	spin_lock_init(&priv->producer_lock);
-	spin_lock_init(&priv->consumer_lock);
-	mutex_init(&priv->command_lock);
-	init_waitqueue_head(&priv->read_wq);
-	init_waitqueue_head(&priv->write_wq);
-	INIT_WORK(&priv->polling_work, st25r391x_do_poll);
-
 	return 0;
 }
 
@@ -976,6 +997,7 @@ static void st25r391x_i2c_remove(struct i2c_client *client)
 
 	timer_delete_sync(&priv->polling_timer);
 	cancel_work_sync(&priv->polling_work);
+	timer_delete_sync(&priv->polling_timer); // the work may have restarted it
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6,1,0)
 	return 0;

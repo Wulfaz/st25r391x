@@ -97,7 +97,7 @@ struct st25r391x_i2c_data {
 	struct timer_list polling_timer;
 	struct work_struct polling_work;
 	spinlock_t producer_lock;
-	spinlock_t consumer_lock;
+	struct mutex read_lock; // one reader copies at a time (read may sleep)
 	wait_queue_head_t read_wq;
 	wait_queue_head_t write_wq;
 	int read_buffer_head;
