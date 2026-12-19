@@ -1002,7 +1002,7 @@ static int st25r391x_i2c_probe(struct i2c_client *i2c)
 	timer_setup(&priv->polling_timer, st25r391x_polling_timer_cb, 0);
 
 	// Register device.
-	err = alloc_chrdev_region(&chrdev, 0, 2, DEVICE_NAME);
+	err = alloc_chrdev_region(&chrdev, 0, 1, DEVICE_NAME);
 	if (err < 0) {
 		dev_err(dev,
 			"st25r391x_i2c_probe: Failed to register character device: %d",
@@ -1052,7 +1052,7 @@ put_dev:
 	priv = NULL; // freed by st25r391x_dev_release()
 	class_destroy(class);
 unregister_chrdev:
-	unregister_chrdev_region(chrdev, 2);
+	unregister_chrdev_region(chrdev, 1);
 free_priv:
 	kfree(priv);
 	return err;
@@ -1094,7 +1094,7 @@ static void st25r391x_i2c_remove(struct i2c_client *client)
 
 	put_device(&priv->dev); // priv may be freed from here
 	class_destroy(class);
-	unregister_chrdev_region(chrdev, 2);
+	unregister_chrdev_region(chrdev, 1);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6,1,0)
 	return 0;
