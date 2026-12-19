@@ -443,6 +443,8 @@ static int st25r391x_open(struct inode *inode, struct file *file)
 	}
 	priv->opened = true;
 	file->private_data = priv;
+	// A stream: no file position, pread() and pwrite() fail with ESPIPE.
+	stream_open(inode, file);
 	// The polling is stopped (never started, or stopped by release()).
 	mutex_lock(&priv->command_lock);
 	priv->running_command = false;
@@ -552,9 +554,6 @@ static ssize_t st25r391x_read(struct file *file, char __user *buffer,
 				  (tail + count) & (CIRCULAR_BUFFER_SIZE - 1));
 	}
 	mutex_unlock(&priv->read_lock);
-	if (read_count > 0) {
-		*ppos += read_count;
-	}
 	return read_count;
 }
 
@@ -835,9 +834,6 @@ static ssize_t st25r391x_write(struct file *file, const char __user *buffer,
 		}
 	} while (0);
 	mutex_unlock(&priv->command_lock);
-	if (written_count > 0) {
-		*ppos += written_count;
-	}
 	return written_count;
 }
 
