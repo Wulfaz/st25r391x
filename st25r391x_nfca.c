@@ -182,7 +182,7 @@ static s32 st25r391x_nfca_rats(struct st25r391x_i2c_data *priv,
 {
 	struct i2c_client *i2c = priv->i2c;
 	struct st25r391x_interrupts *ints = &priv->ints;
-	u8 buffer[254];
+	u8 buffer[254] = { 0 };
 	s32 result;
 
 	// Perform RATS
@@ -192,7 +192,11 @@ static s32 st25r391x_nfca_rats(struct st25r391x_i2c_data *priv,
 					    sizeof(buffer), 0,
 					    5000); // TODO: check rx timeout
 	if (result >= 0) {
-		if (result == buffer[0] + 2) {
+		// TL counts itself: at least 1, and the ATS (TL - 1 bytes) must
+		// fit in tag_info->ats.
+		if (result >= 3 && buffer[0] >= 1 &&
+		    buffer[0] - 1 <= sizeof(tag_info->ats) &&
+		    result == buffer[0] + 2) {
 			tag_info->ats_len = buffer[0] - 1;
 			memcpy(tag_info->ats, (const void *)(buffer + 1),
 			       tag_info->ats_len);
@@ -214,7 +218,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 
 	u8 cascade_level = 1;
 	u8 known_bits = 0;
-	u8 uid[15];
+	u8 uid[15] = { 0 }; // 3 cascade levels of 5 bytes (ISO 14443-3)
 
 	u8 index_bits;
 
@@ -246,6 +250,15 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 				i2c, ints, buffer, 16 + known_bits, buffer);
 			if (result < 0)
 				break;
+			// A cascade level is 40 bits: refuse a tag that sends more,
+			// it would write past this level of uid.
+			if (result > 40 - known_bits) {
+				dev_err(priv->device,
+					"st25r391x_nfca_do_select: tag sent %d bits, at most %d expected\n",
+					result, 40 - known_bits);
+				result = -1;
+				break;
+			}
 
 			for (index_bits = 0; index_bits < result;
 			     index_bits++) {
@@ -292,6 +305,14 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 				break;
 
 			if (buffer[0] & 0x04) {
+				// ISO 14443-3 has three cascade levels: a tag asking
+				// for a fourth one would write past uid.
+				if (cascade_level >= 3) {
+					dev_err(priv->device,
+						"st25r391x_nfca_do_select: tag asks for a fourth cascade level\n");
+					result = -1;
+					break;
+				}
 				cascade_level++;
 				known_bits = 0;
 
@@ -391,7 +412,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 					tag_info->uid[7] = uid[11];
 					tag_info->uid[8] = uid[12];
 					tag_info->uid[9] = uid[13];
-					tag_info->uid_len = 7;
+					tag_info->uid_len = 10;
 					result = 0;
 				}
 			}
