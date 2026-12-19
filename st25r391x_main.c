@@ -498,38 +498,49 @@ static ssize_t st25r391x_read(struct file *file, char __user *buffer,
 {
 	struct st25r391x_i2c_data *priv =
 		(struct st25r391x_i2c_data *)file->private_data;
-	int read_count = 0;
-	// Wait without holding a lock: a spinlock must not be held while
-	// sleeping (wait_event, copy_to_user).
-	if (wait_event_interruptible(priv->read_wq,
-				     READ_ONCE(priv->read_buffer_head) !=
-						     READ_ONCE(priv->read_buffer_tail) ||
-					     READ_ONCE(priv->gone)))
-		return -ERESTARTSYS;
-	if (READ_ONCE(priv->gone))
-		return -ENODEV;
+	ssize_t read_count = 0;
+
+	if (len == 0)
+		return 0;
+	// read_lock makes readers (dup'ed descriptors) take turns: the one
+	// holding it waits for data, then copies. Sleeping is allowed under a
+	// mutex, and no other reader can empty the buffer meanwhile (a reader
+	// woken for nothing used to return 0, an end of file).
 	if (mutex_lock_interruptible(&priv->read_lock))
 		return -ERESTARTSYS;
-	/* Read index before reading contents at that index. */
+	if (wait_event_interruptible(priv->read_wq,
+				     smp_load_acquire(&priv->read_buffer_head) !=
+						     READ_ONCE(priv->read_buffer_tail) ||
+					     READ_ONCE(priv->gone))) {
+		mutex_unlock(&priv->read_lock);
+		return -ERESTARTSYS;
+	}
+	if (READ_ONCE(priv->gone)) {
+		mutex_unlock(&priv->read_lock);
+		return -ENODEV;
+	}
+	// Copy up to the end of the buffer, then from its start.
 	while (len > 0) {
+		/* Read index before reading contents at that index. */
 		unsigned long head = smp_load_acquire(&priv->read_buffer_head);
 		unsigned long tail = priv->read_buffer_tail;
-		if (CIRC_CNT(head, tail, CIRCULAR_BUFFER_SIZE) >= 1) {
-			if (copy_to_user(buffer, &priv->read_buffer[tail], 1)) {
+		size_t count = CIRC_CNT_TO_END(head, tail, CIRCULAR_BUFFER_SIZE);
+		if (count == 0)
+			break;
+		if (count > len)
+			count = len;
+		// On a fault, the bytes already copied are returned.
+		if (copy_to_user(buffer, &priv->read_buffer[tail], count)) {
+			if (read_count == 0)
 				read_count = -EFAULT;
-				break;
-			}
-			buffer++;
-			read_count++;
-			len--;
-			/* Finish reading descriptor before incrementing tail. */
-			smp_store_release(&priv->read_buffer_tail,
-					  (tail + 1) &
-						  (CIRCULAR_BUFFER_SIZE - 1));
-		} else {
-			// Len was exhausted, exit
 			break;
 		}
+		buffer += count;
+		read_count += count;
+		len -= count;
+		/* Finish reading contents before incrementing tail. */
+		smp_store_release(&priv->read_buffer_tail,
+				  (tail + count) & (CIRCULAR_BUFFER_SIZE - 1));
 	}
 	mutex_unlock(&priv->read_lock);
 	if (read_count > 0) {
