@@ -81,7 +81,11 @@
 // Definitions
 
 #define DRV_NAME "st25r391x"
+// The device node: /dev/nfc0, which nabd opens.
 #define DEVICE_NAME "nfc"
+// The device class: /sys/class/st25r391x. Not "nfc": the NFC subsystem of
+// the kernel (nfc.ko) registers a class of that name.
+#define CLASS_NAME DRV_NAME
 
 // Polling interval
 #define POLLING_TIMEOUT_SECS_DIV 100
@@ -1009,9 +1013,9 @@ static int st25r391x_i2c_probe(struct i2c_client *i2c)
 
 	// Create device class
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)
-	class = class_create(THIS_MODULE, DEVICE_NAME);
+	class = class_create(THIS_MODULE, CLASS_NAME);
 #else
-	class = class_create(DEVICE_NAME);
+	class = class_create(CLASS_NAME);
 #endif
 	if (IS_ERR(class)) {
 		err = PTR_ERR(class);
