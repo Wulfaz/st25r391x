@@ -111,8 +111,11 @@ s32 st25r391x_write_registers_check(struct i2c_client *i2c, u8 first_reg,
 	s32 result;
 	va_list ap;
 	u8 ix;
-	u8 buffer[count];
-	u8 check_buffer[count];
+	// An SMBus block holds I2C_SMBUS_BLOCK_MAX bytes at most.
+	u8 buffer[I2C_SMBUS_BLOCK_MAX];
+	u8 check_buffer[I2C_SMBUS_BLOCK_MAX];
+	if (count > I2C_SMBUS_BLOCK_MAX)
+		return -EINVAL;
 	va_start(ap, count);
 	for (ix = 0; ix < count; ix++) {
 		buffer[ix] = (u8)va_arg(ap, int);
@@ -162,7 +165,11 @@ s32 st25r391x_write_bank_b_registers(struct i2c_client *i2c, u8 first_reg,
 	s32 result;
 	va_list ap;
 	u8 ix;
-	u8 buffer[count + 1];
+	// An SMBus block holds I2C_SMBUS_BLOCK_MAX bytes at most, register
+	// address included.
+	u8 buffer[I2C_SMBUS_BLOCK_MAX];
+	if (count + 1 > I2C_SMBUS_BLOCK_MAX)
+		return -EINVAL;
 	va_start(ap, count);
 	for (ix = 0; ix < count; ix++) {
 		buffer[ix + 1] = (u8)va_arg(ap, int);
