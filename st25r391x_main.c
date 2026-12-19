@@ -446,11 +446,12 @@ static int st25r391x_open(struct inode *inode, struct file *file)
 	// A stream: no file position, pread() and pwrite() fail with ESPIPE.
 	stream_open(inode, file);
 	// The polling is stopped (never started, or stopped by release()).
+	// poll() reads running_command and the indexes without the lock.
 	mutex_lock(&priv->command_lock);
-	priv->running_command = false;
+	WRITE_ONCE(priv->running_command, false);
 	priv->write_offset = 0;
-	priv->read_buffer_head = 0;
-	priv->read_buffer_tail = 0;
+	WRITE_ONCE(priv->read_buffer_head, 0);
+	WRITE_ONCE(priv->read_buffer_tail, 0);
 	priv->mode = mode_idle;
 	mutex_unlock(&priv->command_lock);
 	WRITE_ONCE(priv->polling, true);

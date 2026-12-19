@@ -105,9 +105,13 @@ union st25r391x_mode_params {
 // probe() holds a reference, given back by remove(); the cdev holds one
 // until the last open file of the device is closed (cdev_device_add()). An
 // open file may thus outlive remove(): its operations then see gone, and
-// must not touch i2c, which remove() leaves to be freed.
+// must not touch i2c, which remove() leaves to be freed. Nor may they log on
+// dev: remove() destroys its class, which dev_err() reads.
 struct st25r391x_i2c_data {
-	struct i2c_client *i2c; // used by probe(), remove() and the polling only
+	// Used by probe(), remove() and the polling, and, while the reader is
+	// not gone, by write() and release() (st25r391x_transition_to_idle(),
+	// the field turned off).
+	struct i2c_client *i2c;
 	struct st25r391x_interrupts ints;
 	dev_t chrdev;
 	struct class *st25r391x_class;
