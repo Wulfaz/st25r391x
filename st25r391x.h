@@ -137,7 +137,10 @@ struct st25r391x_i2c_data {
 	// operations fail with ENODEV. Set under open_lock and command_lock.
 	bool gone;
 	bool field_on; // whether field is on
-	bool running_command; // whether we're currently running a command
+	// A transceive message waits for the polling work: write() waits and
+	// poll() reports no EPOLLOUT until it is run. Written under
+	// command_lock, read without it by poll() and by write() to wait.
+	bool running_command;
 	enum st25r391x_mode mode;
 	union st25r391x_mode_params mode_params;
 };

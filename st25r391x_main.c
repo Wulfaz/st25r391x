@@ -366,7 +366,7 @@ static void st25r391x_do_poll(struct work_struct *work)
 		st25r391x_do_transceive_frame(priv);
 	}
 
-	priv->running_command = 0; // unlock mode & params
+	WRITE_ONCE(priv->running_command, false); // unlock mode & params
 	wake_up_interruptible(&priv->write_wq);
 	mutex_unlock(&priv->command_lock);
 
@@ -453,7 +453,7 @@ static int st25r391x_open(struct inode *inode, struct file *file)
 	file->private_data = priv;
 	// The polling is stopped (never started, or stopped by release()).
 	mutex_lock(&priv->command_lock);
-	priv->running_command = 0;
+	priv->running_command = false;
 	priv->write_offset = 0;
 	priv->read_buffer_head = 0;
 	priv->read_buffer_tail = 0;
@@ -739,8 +739,8 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 				       tx_data));
 		priv->mode = mode_transceive_frame;
 		trigger_polling_work(priv);
-		priv->running_command =
-			1; // Block further commands until this one is executed.
+		// Block further messages until this one is executed.
+		WRITE_ONCE(priv->running_command, true);
 		break;
 	}
 	}
@@ -783,7 +783,7 @@ static ssize_t st25r391x_write(struct file *file, const char __user *buffer,
 		mutex_unlock(&priv->command_lock);
 		if (wait_event_interruptible(
 			    priv->write_wq,
-			    READ_ONCE(priv->running_command) == 0 ||
+			    !READ_ONCE(priv->running_command) ||
 				    READ_ONCE(priv->gone)))
 			return -ERESTARTSYS;
 	}
@@ -848,7 +848,7 @@ static __poll_t st25r391x_poll(struct file *file, poll_table *wait)
 	    READ_ONCE(priv->read_buffer_tail)) {
 		mask |= EPOLLIN | EPOLLRDNORM;
 	}
-	if (READ_ONCE(priv->running_command) == 0) {
+	if (!READ_ONCE(priv->running_command)) {
 		mask |= EPOLLOUT | EPOLLWRNORM;
 	}
 
