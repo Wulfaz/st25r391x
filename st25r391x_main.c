@@ -125,18 +125,13 @@ static bool st25r391x_polling_enabled(struct st25r391x_i2c_data *priv)
 
 static void st25r391x_transition_to_idle(struct st25r391x_i2c_data *priv)
 {
-	struct nfc_message_header idle_response_header;
-
 	if (priv->field_on) {
 		(void)st25r391x_turn_field_off(priv);
 	}
 
 	priv->mode = mode_idle;
-	idle_response_header.message_type =
-		NFC_IDLE_MODE_ACKNOWLEDGE_MESSAGE_TYPE;
-	idle_response_header.payload_length = 0;
-	st25r391x_write_to_device(priv, (const u8 *)&idle_response_header,
-				  sizeof(idle_response_header));
+	st25r391x_write_to_device(priv, NFC_IDLE_MODE_ACKNOWLEDGE_MESSAGE_TYPE,
+				  NULL, 0);
 	stop_polling_timer(priv);
 }
 
@@ -147,7 +142,6 @@ void st25r391x_process_selected_tag(
 	u16 payload_len;
 	const u8 *uid;
 	u8 uid_len;
-	struct nfc_message_header detected_tag_message_header;
 	int select_tag = priv->mode == mode_select ||
 			 priv->mode_params.discover.flags &
 				 NFC_DISCOVER_FLAGS_SELECT;
@@ -190,14 +184,10 @@ void st25r391x_process_selected_tag(
 		break;
 	}
 
-	detected_tag_message_header.message_type =
-		select_tag ? NFC_SELECTED_TAG_MESSAGE_TYPE :
-				   NFC_DETECTED_TAG_MESSAGE_TYPE;
-	detected_tag_message_header.payload_length = payload_len;
 	st25r391x_write_to_device(priv,
-				  (const u8 *)&detected_tag_message_header,
-				  sizeof(detected_tag_message_header));
-	st25r391x_write_to_device(priv, (const u8 *)tag_payload, payload_len);
+				  select_tag ? NFC_SELECTED_TAG_MESSAGE_TYPE :
+					       NFC_DETECTED_TAG_MESSAGE_TYPE,
+				  tag_payload, payload_len);
 
 	if (select_tag) {
 		priv->mode = mode_selected;
@@ -291,7 +281,6 @@ static void st25r391x_do_select(struct st25r391x_i2c_data *priv)
  */
 static void st25r391x_do_transceive_frame(struct st25r391x_i2c_data *priv)
 {
-	struct nfc_message_header response_message_header;
 	struct nfc_message_transceive_frame_response_payload payload;
 	struct i2c_client *i2c = priv->i2c;
 	struct st25r391x_interrupts *ints = &priv->ints;
@@ -328,25 +317,20 @@ static void st25r391x_do_transceive_frame(struct st25r391x_i2c_data *priv)
 		rx_data_count +
 		offsetof(struct nfc_message_transceive_frame_response_payload,
 			 rx_data);
-	response_message_header.message_type =
-		NFC_TRANSCEIVE_FRAME_RESPONSE_MESSAGE_TYPE;
-	response_message_header.payload_length = payload_len;
-	st25r391x_write_to_device(priv, (const u8 *)&response_message_header,
-				  sizeof(response_message_header));
-
 	if (result >= 0) {
 		payload.flags = result_flags;
 		payload.rx_count = result;
-		st25r391x_write_to_device(priv, (const u8 *)&payload,
-					  payload_len);
+	} else {
+		payload.flags = NFC_TRANSCEIVE_RESPONSE_FLAGS_ERROR;
+	}
+	st25r391x_write_to_device(priv,
+				  NFC_TRANSCEIVE_FRAME_RESPONSE_MESSAGE_TYPE,
+				  &payload, payload_len);
 
+	if (result >= 0) {
 		// tag_id is common between selected and transceive_frame params.
 		priv->mode = mode_selected;
 	} else {
-		payload.flags = NFC_TRANSCEIVE_RESPONSE_FLAGS_ERROR;
-		st25r391x_write_to_device(priv, (const u8 *)&payload,
-					  payload_len);
-
 		st25r391x_transition_to_idle(priv);
 	}
 }
@@ -556,17 +540,15 @@ static ssize_t st25r391x_read(struct file *file, char __user *buffer,
 /* Answers a transceive request with an error and no data. */
 static void st25r391x_send_transceive_error(struct st25r391x_i2c_data *priv)
 {
-	struct nfc_message_header header;
 	struct nfc_message_transceive_frame_response_payload payload;
 	u16 len = offsetof(struct nfc_message_transceive_frame_response_payload,
 			   rx_data);
 
 	memset(&payload, 0, len);
 	payload.flags = NFC_TRANSCEIVE_RESPONSE_FLAGS_ERROR;
-	header.message_type = NFC_TRANSCEIVE_FRAME_RESPONSE_MESSAGE_TYPE;
-	header.payload_length = len;
-	st25r391x_write_to_device(priv, (const u8 *)&header, sizeof(header));
-	st25r391x_write_to_device(priv, (const u8 *)&payload, len);
+	st25r391x_write_to_device(priv,
+				  NFC_TRANSCEIVE_FRAME_RESPONSE_MESSAGE_TYPE,
+				  &payload, len);
 }
 
 static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
@@ -575,19 +557,12 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 	uint8_t message_type =
 		((struct nfc_message_header *)priv->write_buffer)->message_type;
 	switch (message_type) {
-	case NFC_IDENTIFY_REQUEST_MESSAGE_TYPE: {
-		size_t identity_payload_len = sizeof(CHIP_MODEL_IDENTITY) - 1;
-		struct nfc_message_header identity_response_header;
-		identity_response_header.message_type =
-			NFC_IDENTIFY_RESPONSE_MESSAGE_TYPE;
-		identity_response_header.payload_length = identity_payload_len;
+	case NFC_IDENTIFY_REQUEST_MESSAGE_TYPE:
 		st25r391x_write_to_device(priv,
-					  (const u8 *)&identity_response_header,
-					  sizeof(identity_response_header));
-		st25r391x_write_to_device(priv, CHIP_MODEL_IDENTITY,
-					  identity_payload_len);
+					  NFC_IDENTIFY_RESPONSE_MESSAGE_TYPE,
+					  CHIP_MODEL_IDENTITY,
+					  sizeof(CHIP_MODEL_IDENTITY) - 1);
 		break;
-	}
 
 	case NFC_IDLE_MODE_REQUEST_MESSAGE_TYPE: {
 		if (priv->mode != mode_idle) {
