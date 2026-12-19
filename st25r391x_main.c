@@ -862,7 +862,12 @@ static __poll_t st25r391x_poll(struct file *file, poll_table *wait)
 static long st25r391x_unlocked_ioctl(struct file *file, unsigned int cmd,
 				     unsigned long arg)
 {
-	// struct st25r391x_i2c_data *priv = (struct st25r391x_i2c_data *) file->private_data;
+	struct st25r391x_i2c_data *priv =
+		(struct st25r391x_i2c_data *)file->private_data;
+
+	// Like the other file operations once the reader is gone.
+	if (READ_ONCE(priv->gone))
+		return -ENODEV;
 	// Fixed size commands.
 	switch (cmd) {
 	case NFC_RD_GET_PROTOCOL_VERSION: {
