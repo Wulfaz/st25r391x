@@ -76,9 +76,17 @@ static s32 st25r391x_turn_oscillator_on(struct i2c_client *i2c,
 					struct st25r391x_interrupts *ints)
 {
 	s32 result;
+	bool already_on;
 
 	// Enable oscillator
 	do {
+		// An oscillator already running raises no new interrupt: waiting
+		// for it would time out.
+		result = st25r391x_read_register_byte(
+			i2c, ST25R391X_AUXILIARY_DISPLAY_REGISTER);
+		if (result < 0)
+			break;
+		already_on = result & ST25R391X_AUXILIARY_DISPLAY_REGISTER_osc_ok;
 		st25r391x_clear_interrupts(
 			ints, ST25R391X_MAIN_INTERRUPT_REGISTER_l_osc, 0, 0, 0);
 		result = st25r391x_write_register_byte_check(
@@ -86,7 +94,7 @@ static s32 st25r391x_turn_oscillator_on(struct i2c_client *i2c,
 			ST25R391X_OPERATION_CONTROL_REGISTER_en |
 				ST25R391X_OPERATION_CONTROL_REGISTER_en_fd_c1 |
 				ST25R391X_OPERATION_CONTROL_REGISTER_en_fd_c0);
-		if (result < 0)
+		if (result < 0 || already_on)
 			break;
 		// "Since the start-up time varies with crystal type, temperature and other parameters, the oscillator amplitude is observed and an interrupt is generated when stable oscillator operation is reached."
 		// page 17/157
@@ -228,6 +236,15 @@ s32 st25r391x_transceive_frame(struct i2c_client *i2c,
 		if (result < 0)
 			break;
 
+		// Before any transmission, and also when only receiving: the flags
+		// of the previous frame must not end the waits below.
+		st25r391x_clear_interrupts(
+			ints,
+			ST25R391X_MAIN_INTERRUPT_REGISTER_l_txe |
+				ST25R391X_MAIN_INTERRUPT_REGISTER_l_rxs |
+				ST25R391X_MAIN_INTERRUPT_REGISTER_l_rxe,
+			0, 0, 0);
+
 		if (tx_count > 0) {
 			result = st25r391x_load_fifo(i2c, tx_bytes_count,
 						     tx_buf);
@@ -280,13 +297,6 @@ s32 st25r391x_transceive_frame(struct i2c_client *i2c,
 				if (result < 0)
 					break;
 			}
-
-			st25r391x_clear_interrupts(
-				ints,
-				ST25R391X_MAIN_INTERRUPT_REGISTER_l_txe |
-					ST25R391X_MAIN_INTERRUPT_REGISTER_l_rxs |
-					ST25R391X_MAIN_INTERRUPT_REGISTER_l_rxe,
-				0, 0, 0);
 
 			result = st25r391x_direct_command(
 				i2c,
