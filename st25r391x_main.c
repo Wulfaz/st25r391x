@@ -116,6 +116,13 @@ static void st25r391x_i2c_remove(struct i2c_client *client);
 // Polling code
 // ========================================================================== //
 
+// Whether the timer may schedule the polling work, and the work re-arm the
+// timer: the device is opened and the reader is not gone.
+static bool st25r391x_polling_enabled(struct st25r391x_i2c_data *priv)
+{
+	return READ_ONCE(priv->polling) && !READ_ONCE(priv->gone);
+}
+
 static void st25r391x_transition_to_idle(struct st25r391x_i2c_data *priv)
 {
 	struct nfc_message_header idle_response_header;
@@ -366,26 +373,23 @@ static void st25r391x_do_poll(struct work_struct *work)
 		st25r391x_do_transceive_frame(priv);
 	}
 
-	WRITE_ONCE(priv->running_command, false); // unlock mode & params
-	wake_up_interruptible(&priv->write_wq);
-	mutex_unlock(&priv->command_lock);
-
+	// Still under command_lock: write() and release() change the mode and
+	// turn the field off under it. The timer callback takes no lock, so
+	// re-arming the timer here cannot deadlock with it.
 	if (priv->field_on &&
 	    (priv->mode == mode_idle || priv->mode == mode_select ||
 	     priv->mode == mode_discover)) {
 		(void)st25r391x_turn_field_off(priv);
 	}
 
-	if (priv->mode == mode_discover || priv->mode == mode_select) {
+	if ((priv->mode == mode_discover || priv->mode == mode_select) &&
+	    st25r391x_polling_enabled(priv)) {
 		restart_polling_timer(priv);
 	}
-}
 
-// Whether the timer may schedule the polling work: the device is opened
-// and the reader is not gone.
-static bool st25r391x_polling_enabled(struct st25r391x_i2c_data *priv)
-{
-	return READ_ONCE(priv->polling) && !READ_ONCE(priv->gone);
+	WRITE_ONCE(priv->running_command, false); // unlock mode & params
+	wake_up_interruptible(&priv->write_wq);
+	mutex_unlock(&priv->command_lock);
 }
 
 static void st25r391x_polling_timer_cb(struct timer_list *t)
