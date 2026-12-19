@@ -481,6 +481,14 @@ static int st25r391x_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
+static bool st25r391x_read_buffer_empty(struct st25r391x_i2c_data *priv)
+{
+	return smp_load_acquire(&priv->read_buffer_head) ==
+	       READ_ONCE(priv->read_buffer_tail);
+}
+
+// Returns what the buffer holds, up to len bytes: it waits for the first
+// byte only, and a message may come in several calls.
 static ssize_t st25r391x_read(struct file *file, char __user *buffer,
 			      size_t len, loff_t *ppos)
 {
@@ -494,11 +502,20 @@ static ssize_t st25r391x_read(struct file *file, char __user *buffer,
 	// holding it waits for data, then copies. Sleeping is allowed under a
 	// mutex, and no other reader can empty the buffer meanwhile (a reader
 	// woken for nothing used to return 0, an end of file).
-	if (mutex_lock_interruptible(&priv->read_lock))
+	// O_NONBLOCK: EAGAIN rather than wait, for the lock (another reader
+	// waits under it) or for data.
+	if (file->f_flags & O_NONBLOCK) {
+		if (!mutex_trylock(&priv->read_lock))
+			return -EAGAIN;
+		if (st25r391x_read_buffer_empty(priv) && !READ_ONCE(priv->gone)) {
+			mutex_unlock(&priv->read_lock);
+			return -EAGAIN;
+		}
+	} else if (mutex_lock_interruptible(&priv->read_lock)) {
 		return -ERESTARTSYS;
+	}
 	if (wait_event_interruptible(priv->read_wq,
-				     smp_load_acquire(&priv->read_buffer_head) !=
-						     READ_ONCE(priv->read_buffer_tail) ||
+				     !st25r391x_read_buffer_empty(priv) ||
 					     READ_ONCE(priv->gone))) {
 		mutex_unlock(&priv->read_lock);
 		return -ERESTARTSYS;
@@ -747,10 +764,16 @@ static ssize_t st25r391x_write(struct file *file, const char __user *buffer,
 		return 0;
 	}
 	// Wait for the running command without holding command_lock: the
-	// polling work needs it to finish the command.
+	// polling work needs it to finish the command. O_NONBLOCK: EAGAIN
+	// rather than wait, for a polling cycle (it holds command_lock) or for
+	// a transceive request still pending.
 	for (;;) {
-		if (mutex_lock_interruptible(&priv->command_lock))
+		if (file->f_flags & O_NONBLOCK) {
+			if (!mutex_trylock(&priv->command_lock))
+				return -EAGAIN;
+		} else if (mutex_lock_interruptible(&priv->command_lock)) {
 			return -ERESTARTSYS;
+		}
 		// remove() sets gone under command_lock: if it is not set, the
 		// work this message may schedule is stopped by remove().
 		if (priv->gone) {
@@ -760,6 +783,8 @@ static ssize_t st25r391x_write(struct file *file, const char __user *buffer,
 		if (!priv->running_command)
 			break;
 		mutex_unlock(&priv->command_lock);
+		if (file->f_flags & O_NONBLOCK)
+			return -EAGAIN;
 		if (wait_event_interruptible(
 			    priv->write_wq,
 			    !READ_ONCE(priv->running_command) ||
@@ -823,8 +848,7 @@ static __poll_t st25r391x_poll(struct file *file, poll_table *wait)
 	if (READ_ONCE(priv->gone)) {
 		return EPOLLHUP | EPOLLERR;
 	}
-	if (READ_ONCE(priv->read_buffer_head) !=
-	    READ_ONCE(priv->read_buffer_tail)) {
+	if (!st25r391x_read_buffer_empty(priv)) {
 		mask |= EPOLLIN | EPOLLRDNORM;
 	}
 	if (!READ_ONCE(priv->running_command)) {
