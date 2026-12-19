@@ -94,7 +94,7 @@ static s32 st25r391x_nfca_transceive_anticollision_frame(
 
 		result = st25r391x_load_fifo(i2c, bytes_in_fifo, tx_buf);
 		if (result < 0) {
-			dev_err(&i2c->dev,
+			dev_err_ratelimited(&i2c->dev,
 				"st25r391x_nfca_transceive_anticollision_frame: failed to load FIFO %d",
 				result);
 			break;
@@ -139,7 +139,7 @@ static s32 st25r391x_nfca_transceive_anticollision_frame(
 		if (result < 0)
 			break;
 		if (result & ST25R391X_COLLISION_DISPLAY_REGISTER_c_pb) {
-			dev_err(&i2c->dev,
+			dev_err_ratelimited(&i2c->dev,
 				"Collision in parity bit (unimplemeted) => %#2x",
 				result);
 			result = -1; // Collision in parity bit
@@ -147,7 +147,7 @@ static s32 st25r391x_nfca_transceive_anticollision_frame(
 		}
 		received_bits = (result >> 1);
 		if (received_bits < bits_count) {
-			dev_err(&i2c->dev,
+			dev_err_ratelimited(&i2c->dev,
 				"st25r391x_nfca_transceive_anticollision_frame: collision happened after %d bits, expected at least %d (what we sent)",
 				received_bits, bits_count);
 			result = -1;
@@ -157,7 +157,7 @@ static s32 st25r391x_nfca_transceive_anticollision_frame(
 			bits_count; // received_bits from collision display register
 		result = st25r391x_read_fifo(i2c, 5, rx_buf, &fifo_flags);
 		if (result < 0) {
-			dev_err(&i2c->dev,
+			dev_err_ratelimited(&i2c->dev,
 				"st25r391x_nfca_transceive_anticollision_frame: read FIFO failed");
 			break;
 		}
@@ -166,7 +166,7 @@ static s32 st25r391x_nfca_transceive_anticollision_frame(
 			result = result - 8 + ((fifo_flags & 0x0E) >> 1);
 		}
 		if (received_bits != result) {
-			dev_err(&i2c->dev,
+			dev_err_ratelimited(&i2c->dev,
 				"st25r391x_nfca_transceive_anticollision_frame: read %d bits from FIFO, expected %d",
 				result, received_bits);
 			result = -1;
@@ -201,7 +201,7 @@ static s32 st25r391x_nfca_rats(struct st25r391x_i2c_data *priv,
 			memcpy(tag_info->ats, (const void *)(buffer + 1),
 			       tag_info->ats_len);
 		} else {
-			dev_err(&priv->dev,
+			dev_err_ratelimited(&priv->dev,
 				"st25r391x_nfca_rats: Incorrect TL byte for ATS, expected %d got %d",
 				result, buffer[0]);
 			result = -1;
@@ -253,7 +253,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 			// A cascade level is 40 bits: refuse a tag that sends more,
 			// it would write past this level of uid.
 			if (result > 40 - known_bits) {
-				dev_err(&priv->dev,
+				dev_err_ratelimited(&priv->dev,
 					"st25r391x_nfca_do_select: tag sent %d bits, at most %d expected\n",
 					result, 40 - known_bits);
 				result = -1;
@@ -308,7 +308,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 				// ISO 14443-3 has three cascade levels: a tag asking
 				// for a fourth one would write past uid.
 				if (cascade_level >= 3) {
-					dev_err(&priv->dev,
+					dev_err_ratelimited(&priv->dev,
 						"st25r391x_nfca_do_select: tag asks for a fourth cascade level\n");
 					result = -1;
 					break;
@@ -331,7 +331,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 			if (cascade_level == 1) {
 				if ((uid[0] ^ uid[1] ^ uid[2] ^ uid[3]) !=
 				    uid[4]) {
-					dev_err(&priv->dev,
+					dev_err_ratelimited(&priv->dev,
 						"st25r391x_do_select_nfca - UID BCC error - SAK = %#2hhx, uid = %.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx)",
 						buffer[0], uid[0], uid[1],
 						uid[2], uid[3], uid[4],
@@ -353,7 +353,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 					       uid[3]) ||
 				    uid[9] != (uid[5] ^ uid[6] ^ uid[7] ^
 					       uid[8])) {
-					dev_err(&priv->dev,
+					dev_err_ratelimited(&priv->dev,
 						"st25r391x_do_select_nfca - UID CT/BCC error SAK = %#2hhx, uid = CT=%.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx) %.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx)",
 						buffer[0], uid[0], uid[1],
 						uid[2], uid[3], uid[4],
@@ -385,7 +385,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 					       uid[8]) ||
 				    uid[14] != (uid[10] ^ uid[11] ^ uid[12] ^
 						uid[13])) {
-					dev_err(&priv->dev,
+					dev_err_ratelimited(&priv->dev,
 						"st25r391x_do_select_nfca - UID CT/BCC error SAK = %#2hhx, uid = CT=%.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx) CT=%.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx) %.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx)",
 						buffer[0], uid[0], uid[1],
 						uid[2], uid[3], uid[4],
@@ -437,7 +437,7 @@ static s32 st25r391x_nfca_reqa(struct st25r391x_i2c_data *priv, u8 atqa[])
 	do {
 		result = st25r391x_set_iso14443a_mode(i2c);
 		if (result < 0) {
-			dev_err(&priv->dev,
+			dev_err_ratelimited(&priv->dev,
 				"st25r391x_nfca_reqa: failed to set iso14443a mode: %d",
 				result);
 			break;
@@ -446,7 +446,7 @@ static s32 st25r391x_nfca_reqa(struct st25r391x_i2c_data *priv, u8 atqa[])
 		// Enable Tx & Rx
 		result = st25r391x_enable_tx_and_rx(i2c);
 		if (result < 0) {
-			dev_err(&priv->dev,
+			dev_err_ratelimited(&priv->dev,
 				"st25r391x_nfca_reqa: failed to enable tx and rx: %d",
 				result);
 			break;
@@ -462,7 +462,7 @@ static s32 st25r391x_nfca_reqa(struct st25r391x_i2c_data *priv, u8 atqa[])
 		result = st25r391x_direct_command(
 			i2c, ST25R391X_TRANSMIT_REQA_COMMAND_CODE);
 		if (result < 0) {
-			dev_err(&priv->dev,
+			dev_err_ratelimited(&priv->dev,
 				"st25r391x_nfca_reqa: failed to send Transmit REQA command %d",
 				result);
 			break;
@@ -484,7 +484,7 @@ static s32 st25r391x_nfca_reqa(struct st25r391x_i2c_data *priv, u8 atqa[])
 
 		result = st25r391x_read_fifo(i2c, 2, atqa, NULL);
 		if (result < 0) {
-			dev_err(&priv->dev,
+			dev_err_ratelimited(&priv->dev,
 				"st25r391x_nfca_reqa: Read FIFO failed");
 			break;
 		}
