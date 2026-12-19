@@ -306,8 +306,8 @@ s32 st25r391x_transceive_frame(struct i2c_client *i2c,
 
 		if (flags & transceive_frame_tx_only) {
 			if (rx_timeout_usec) {
-				usleep_range(rx_timeout_usec,
-					     rx_timeout_usec + 200);
+				st25r391x_usleep_idle(rx_timeout_usec,
+						      rx_timeout_usec + 200);
 			}
 		} else {
 			// Receive data

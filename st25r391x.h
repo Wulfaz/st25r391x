@@ -23,12 +23,14 @@
 #define ST25R391X_H
 
 #include <linux/cdev.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/i2c.h>
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/timer.h>
 #include <linux/types.h>
+#include <linux/version.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 
@@ -45,6 +47,18 @@ enum st25r391x_mode {
 };
 
 #define MAX_PACKET_SIZE 1285
+
+/*
+ * Sleeps between min_us and max_us microseconds. The polling work sleeps so
+ * 100 times a second: in TASK_IDLE it is not counted in the load average,
+ * as it would be with usleep_range (TASK_UNINTERRUPTIBLE).
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 17, 0)
+#define st25r391x_usleep_idle(min_us, max_us) \
+	usleep_range_state((min_us), (max_us), TASK_IDLE)
+#else
+#define st25r391x_usleep_idle(min_us, max_us) usleep_range((min_us), (max_us))
+#endif
 #define CIRCULAR_BUFFER_SIZE 8192
 
 // Data structures
@@ -106,9 +120,9 @@ struct st25r391x_i2c_data {
 	int write_offset; // current offset in write buffer
 	char write_buffer[MAX_PACKET_SIZE];
 	struct mutex command_lock; // locks mode and params
-	unsigned opened : 1; // whether the device is opened
-	unsigned field_on : 1; // whether field is on
-	unsigned running_command : 1; // whether we're currently running a command
+	bool opened; // whether the device is opened
+	bool field_on; // whether field is on
+	bool running_command; // whether we're currently running a command
 	enum st25r391x_mode mode;
 	union st25r391x_mode_params mode_params;
 };

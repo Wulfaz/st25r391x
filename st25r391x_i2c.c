@@ -25,6 +25,8 @@
 #	include <stdarg.h>
 #endif
 
+#include <linux/slab.h>
+
 #include "st25r391x_i2c.h"
 #include "st25r391x_commands.h"
 #include "st25r391x_registers.h"
@@ -258,11 +260,25 @@ s32 st25r391x_load_fifo(struct i2c_client *i2c, u16 len, const u8 *data)
 			dev_err(dev,
 				"st25r391x_load_fifo: read FIFO status registers, but value mismatch. Got %d, expected 0",
 				result);
+			result = -EIO;
 			break;
 		}
 
-		result = i2c_smbus_write_i2c_block_data(
-			i2c, ST25R391X_FIFO_LOAD_MODE, len, data);
+		// One I2C write, the FIFO load mode then the data: the SMBus
+		// block write would stop at 32 bytes (I2C_SMBUS_BLOCK_MAX).
+		{
+			u8 *message = kmalloc(len + 1, GFP_KERNEL);
+			if (!message) {
+				result = -ENOMEM;
+				break;
+			}
+			message[0] = ST25R391X_FIFO_LOAD_MODE;
+			memcpy(message + 1, data, len);
+			result = i2c_master_send(i2c, message, len + 1);
+			kfree(message);
+			if (result >= 0 && result != len + 1)
+				result = -EIO;
+		}
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
 			dev_err(dev,
@@ -287,8 +303,10 @@ s32 st25r391x_load_fifo(struct i2c_client *i2c, u16 len, const u8 *data)
 			dev_err(dev,
 				"st25r391x_load_fifo: read FIFO status registers, but value mismatch. Got %d, expected len = %d",
 				result, len);
+			result = -EIO;
 			break;
 		}
+		result = 0;
 	} while (0);
 	return result;
 }
@@ -298,6 +316,8 @@ s32 st25r391x_read_fifo(struct i2c_client *i2c, u16 max_len, u8 *data,
 {
 	s32 result;
 	s32 count;
+	if (status_2_flags)
+		*status_2_flags = 0;
 	do {
 		result = i2c_smbus_read_word_data(
 			i2c, ST25R391X_FIFO_STATUS_1_REGISTER |
@@ -317,7 +337,8 @@ s32 st25r391x_read_fifo(struct i2c_client *i2c, u16 max_len, u8 *data,
 		if (status_2_flags) {
 			*status_2_flags = (result & 0x3f00) >> 8;
 		}
-		count = (result & 0xff) | ((result & 0xC000) >> 5);
+		// fifo_b[9:8] are bits 7:6 of FIFO status 2 (bits 15:14 here).
+		count = (result & 0xff) | ((result & 0xC000) >> 6);
 
 		if (count > max_len) {
 			struct device *dev = &i2c->dev;
@@ -328,8 +349,24 @@ s32 st25r391x_read_fifo(struct i2c_client *i2c, u16 max_len, u8 *data,
 			break;
 		}
 
-		result = i2c_smbus_read_i2c_block_data(
-			i2c, ST25R391X_FIFO_READ_MODE, count, data);
+		// The FIFO read mode, then all the bytes: the SMBus block read
+		// would stop at 32 bytes (I2C_SMBUS_BLOCK_MAX).
+		{
+			u8 mode = ST25R391X_FIFO_READ_MODE;
+			struct i2c_msg messages[2] = {
+				{ .addr = i2c->addr,
+				  .flags = 0,
+				  .len = 1,
+				  .buf = &mode },
+				{ .addr = i2c->addr,
+				  .flags = I2C_M_RD,
+				  .len = count,
+				  .buf = data },
+			};
+			result = i2c_transfer(i2c->adapter, messages, 2);
+			if (result >= 0 && result != 2)
+				result = -EIO;
+		}
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
 			dev_err(dev,

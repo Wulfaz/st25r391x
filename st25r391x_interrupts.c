@@ -20,6 +20,7 @@
  */
 
 #include "st25r391x_interrupts.h"
+#include "st25r391x.h"
 
 #include <linux/delay.h>
 #include <linux/timekeeping.h>
@@ -88,7 +89,9 @@ int st25r391x_polling_wait_for_interrupt_bit(
 				return 0;
 			}
 		}
-		usleep_range(sleep_min, sleep_min * 2);
+		// TASK_IDLE: this wait (100 times a second) is not counted
+		// in the load average, unlike usleep_range.
+		st25r391x_usleep_idle(sleep_min, sleep_min * 2);
 		do {
 			// Busy loop on bus
 			result = i2c_smbus_read_i2c_block_data(
