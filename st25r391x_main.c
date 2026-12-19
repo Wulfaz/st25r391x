@@ -485,6 +485,22 @@ static ssize_t st25r391x_read(struct file *file, char __user *buffer,
 	return read_count;
 }
 
+/* Answers a transceive request with an error and no data. */
+static void st25r391x_send_transceive_error(struct st25r391x_i2c_data *priv)
+{
+	struct nfc_message_header header;
+	struct nfc_message_transceive_frame_response_payload payload;
+	u16 len = offsetof(struct nfc_message_transceive_frame_response_payload,
+			   rx_data);
+
+	memset(&payload, 0, len);
+	payload.flags = NFC_TRANSCEIVE_RESPONSE_FLAGS_ERROR;
+	header.message_type = NFC_TRANSCEIVE_FRAME_RESPONSE_MESSAGE_TYPE;
+	header.payload_length = len;
+	st25r391x_write_to_device(priv, (const u8 *)&header, sizeof(header));
+	st25r391x_write_to_device(priv, (const u8 *)&payload, len);
+}
+
 static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 					   u16 payload_len)
 {
@@ -517,6 +533,15 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 			(const struct nfc_discover_mode_request_message_payload
 				 *)(priv->write_buffer +
 				    sizeof(struct nfc_message_header));
+		// Clients send the fields without the trailing padding.
+		if (payload_len <
+		    offsetofend(struct nfc_discover_mode_request_message_payload,
+				flags)) {
+			dev_err(priv->device,
+				"NFC_DISCOVER_MODE_REQUEST_MESSAGE_TYPE: payload too short (%d bytes)\n",
+				payload_len);
+			break;
+		}
 		priv->mode_params.discover.protocols = payload->protocols;
 		priv->mode_params.discover.polling_period =
 			payload->polling_period;
@@ -535,6 +560,31 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 			(const struct nfc_select_tag_message_payload
 				 *)(priv->write_buffer +
 				    sizeof(struct nfc_message_header));
+		u16 id_len = payload_len > 0 ? payload_len - 1 : 0;
+		if (payload_len < 1) {
+			dev_err(priv->device,
+				"NFC_SELECT_TAG_MESSAGE_TYPE: empty payload\n");
+			break;
+		}
+		if (payload->tag_type >= NFC_TAG_TYPE_ISO14443A &&
+		    payload->tag_type <= NFC_TAG_TYPE_ISO14443A_T4T_NFCDEP) {
+			if (id_len < 1 ||
+			    payload->tag_id.iso14443a.uid_len >
+				    sizeof(payload->tag_id.iso14443a.uid) ||
+			    id_len < 1 + payload->tag_id.iso14443a.uid_len) {
+				dev_err(priv->device,
+					"NFC_SELECT_TAG_MESSAGE_TYPE: bad ISO 14443-A uid\n");
+				break;
+			}
+		} else if ((payload->tag_type == NFC_TAG_TYPE_ISO14443B &&
+			    id_len < sizeof(payload->tag_id.iso14443b)) ||
+			   (payload->tag_type == NFC_TAG_TYPE_ST25TB &&
+			    id_len < sizeof(payload->tag_id.st25tb))) {
+			dev_err(priv->device,
+				"NFC_SELECT_TAG_MESSAGE_TYPE: payload too short (%d bytes)\n",
+				payload_len);
+			break;
+		}
 		memset(&priv->mode_params.select, 0,
 		       sizeof(priv->mode_params.select));
 		priv->mode_params.select.tag_id.tag_type = payload->tag_type;
@@ -559,8 +609,9 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 			       sizeof(payload->tag_id.st25tb.uid));
 		} else {
 			dev_err(priv->device,
-				"NFC_SELECT_TAG_MESSAGE_TYPE: unexpected tag type %d",
+				"NFC_SELECT_TAG_MESSAGE_TYPE: unexpected tag type %d\n",
 				payload->tag_type);
+			break;
 		}
 		if (priv->mode != mode_select) {
 			priv->mode = mode_select;
@@ -573,25 +624,10 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 		const struct nfc_transceive_frame_request_message_payload
 			*payload;
 		if (priv->mode != mode_selected) {
-			struct nfc_message_header response_message_header;
-			struct nfc_message_transceive_frame_response_payload
-				payload;
-
 			dev_err(priv->device,
-				"NFC_TRANSCEIVE_FRAME_REQUEST_MESSAGE_TYPE: unexpected message, tag must be selected first (mode=%d)",
+				"NFC_TRANSCEIVE_FRAME_REQUEST_MESSAGE_TYPE: unexpected message, tag must be selected first (mode=%d)\n",
 				priv->mode);
-			payload_len = offsetof(
-				struct nfc_message_transceive_frame_response_payload,
-				rx_data);
-			response_message_header.message_type =
-				NFC_TRANSCEIVE_FRAME_RESPONSE_MESSAGE_TYPE;
-			response_message_header.payload_length = payload_len;
-			st25r391x_write_to_device(
-				priv, (const u8 *)&response_message_header,
-				sizeof(response_message_header));
-			payload.flags = NFC_TRANSCEIVE_RESPONSE_FLAGS_ERROR;
-			st25r391x_write_to_device(priv, (const u8 *)&payload,
-						  payload_len);
+			st25r391x_send_transceive_error(priv);
 
 			if (priv->mode != mode_idle) {
 				st25r391x_transition_to_idle(priv);
@@ -602,6 +638,27 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 			(const struct nfc_transceive_frame_request_message_payload
 				 *)(priv->write_buffer +
 				    sizeof(struct nfc_message_header));
+		{
+			size_t header_len = offsetof(
+				struct nfc_transceive_frame_request_message_payload,
+				tx_data);
+			size_t data_len = payload_len >= header_len ?
+						  payload_len - header_len :
+						  0;
+			size_t tx_bytes =
+				(payload->flags & NFC_TRANSCEIVE_FLAGS_BITS) ?
+					((size_t)payload->tx_count + 7) / 8 :
+					payload->tx_count;
+			if (payload_len < header_len ||
+			    data_len > sizeof(payload->tx_data) ||
+			    tx_bytes > data_len) {
+				dev_err(priv->device,
+					"NFC_TRANSCEIVE_FRAME_REQUEST_MESSAGE_TYPE: bad length (payload %d, tx_count %d)\n",
+					payload_len, payload->tx_count);
+				st25r391x_send_transceive_error(priv);
+				break;
+			}
+		}
 		// tag_id is common between selected and transceive_frame params
 		priv->mode_params.transceive_frame.tx_count = payload->tx_count;
 		priv->mode_params.transceive_frame.flags = payload->flags;
@@ -666,6 +723,13 @@ static ssize_t st25r391x_write(struct file *file, const char __user *buffer,
 		}
 		payload_len = ((struct nfc_message_header *)priv->write_buffer)
 				      ->payload_length;
+		if (priv->write_offset >= sizeof(struct nfc_message_header) &&
+		    payload_len > MAX_PACKET_SIZE -
+					  sizeof(struct nfc_message_header)) {
+			priv->write_offset = 0;
+			written_count = -EMSGSIZE;
+			break;
+		}
 		if (priv->write_offset <
 		    payload_len + sizeof(struct nfc_message_header)) {
 			int payload_written_count = st25r391x_write_bytes(
