@@ -98,7 +98,7 @@ static s32 st25r391x_nfcb_reqb_cid(struct st25r391x_i2c_data *priv,
 	do {
 		result = st25r391x_set_iso14443b_mode(i2c);
 		if (result < 0) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_nfcb_reqb_cid: Failed to set iso14443b mode: %d",
 				result);
 			break;
@@ -107,7 +107,7 @@ static s32 st25r391x_nfcb_reqb_cid(struct st25r391x_i2c_data *priv,
 		// Enable Tx & Rx
 		result = st25r391x_enable_tx_and_rx(i2c);
 		if (result < 0) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_nfcb_reqb_cid; Failed to enable tx and rx: %d",
 				result);
 			break;

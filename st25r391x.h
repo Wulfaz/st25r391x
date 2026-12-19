@@ -101,13 +101,18 @@ union st25r391x_mode_params {
 	struct st25r391x_transceive_frame_params transceive_frame;
 };
 
+// Lifetime: the structure lives as long as dev, its device (/dev/nfc0).
+// probe() holds a reference, given back by remove(); the cdev holds one
+// until the last open file of the device is closed (cdev_device_add()). An
+// open file may thus outlive remove(): its operations then see gone, and
+// must not touch i2c, which remove() leaves to be freed.
 struct st25r391x_i2c_data {
-	struct i2c_client *i2c;
+	struct i2c_client *i2c; // used by probe(), remove() and the polling only
 	struct st25r391x_interrupts ints;
 	dev_t chrdev;
 	struct class *st25r391x_class;
 	struct cdev cdev;
-	struct device *device;
+	struct device dev;
 	struct timer_list polling_timer;
 	struct work_struct polling_work;
 	spinlock_t producer_lock;
@@ -128,6 +133,9 @@ struct st25r391x_i2c_data {
 	// The timer and the work may poll (the device is opened); read by the
 	// timer callback, which cannot take a mutex.
 	bool polling;
+	// The reader is gone (driver unbound): no more polling, and the file
+	// operations fail with ENODEV. Set under open_lock and command_lock.
+	bool gone;
 	bool field_on; // whether field is on
 	bool running_command; // whether we're currently running a command
 	enum st25r391x_mode mode;

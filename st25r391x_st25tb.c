@@ -67,7 +67,7 @@ st25r391x_st25tb_select_and_get_uid(struct st25r391x_i2c_data *priv,
 			break;
 
 		if (result != 3 || buffer[0] != chip_id) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_st25tb_select_and_get_uid: unexpected answer to select, result = %d, buffer[0] = %d, chip_id = %d",
 				result, buffer[0], chip_id);
 			result = -1;
@@ -82,7 +82,7 @@ st25r391x_st25tb_select_and_get_uid(struct st25r391x_i2c_data *priv,
 			break;
 
 		if (result != 10) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_st25tb_select_and_get_uid: unexpected answer to get_uid, result = %d",
 				result);
 			result = -1;
@@ -107,7 +107,7 @@ static s32 st25r391x_st25tb_initiate(struct st25r391x_i2c_data *priv,
 	do {
 		result = st25r391x_set_iso14443b_mode(i2c);
 		if (result < 0) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_st25tb_initiate: Failed to set iso14443b mode: %d",
 				result);
 			break;
@@ -116,7 +116,7 @@ static s32 st25r391x_st25tb_initiate(struct st25r391x_i2c_data *priv,
 		// Enable Tx & Rx
 		result = st25r391x_enable_tx_and_rx(i2c);
 		if (result < 0) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_st25tb_initiate: : Failed to enable tx and rx: %d",
 				result);
 			break;
@@ -131,7 +131,7 @@ static s32 st25r391x_st25tb_initiate(struct st25r391x_i2c_data *priv,
 			break;
 
 		if (buffer[0] == 255) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_st25tb_initiate: got a collision, unimplemented");
 			result = -1;
 			break;

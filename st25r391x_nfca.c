@@ -201,7 +201,7 @@ static s32 st25r391x_nfca_rats(struct st25r391x_i2c_data *priv,
 			memcpy(tag_info->ats, (const void *)(buffer + 1),
 			       tag_info->ats_len);
 		} else {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_nfca_rats: Incorrect TL byte for ATS, expected %d got %d",
 				result, buffer[0]);
 			result = -1;
@@ -253,7 +253,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 			// A cascade level is 40 bits: refuse a tag that sends more,
 			// it would write past this level of uid.
 			if (result > 40 - known_bits) {
-				dev_err(priv->device,
+				dev_err(&priv->dev,
 					"st25r391x_nfca_do_select: tag sent %d bits, at most %d expected\n",
 					result, 40 - known_bits);
 				result = -1;
@@ -308,7 +308,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 				// ISO 14443-3 has three cascade levels: a tag asking
 				// for a fourth one would write past uid.
 				if (cascade_level >= 3) {
-					dev_err(priv->device,
+					dev_err(&priv->dev,
 						"st25r391x_nfca_do_select: tag asks for a fourth cascade level\n");
 					result = -1;
 					break;
@@ -331,7 +331,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 			if (cascade_level == 1) {
 				if ((uid[0] ^ uid[1] ^ uid[2] ^ uid[3]) !=
 				    uid[4]) {
-					dev_err(priv->device,
+					dev_err(&priv->dev,
 						"st25r391x_do_select_nfca - UID BCC error - SAK = %#2hhx, uid = %.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx)",
 						buffer[0], uid[0], uid[1],
 						uid[2], uid[3], uid[4],
@@ -353,7 +353,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 					       uid[3]) ||
 				    uid[9] != (uid[5] ^ uid[6] ^ uid[7] ^
 					       uid[8])) {
-					dev_err(priv->device,
+					dev_err(&priv->dev,
 						"st25r391x_do_select_nfca - UID CT/BCC error SAK = %#2hhx, uid = CT=%.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx) %.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx)",
 						buffer[0], uid[0], uid[1],
 						uid[2], uid[3], uid[4],
@@ -385,7 +385,7 @@ static s32 st25r391x_nfca_do_select(struct st25r391x_i2c_data *priv,
 					       uid[8]) ||
 				    uid[14] != (uid[10] ^ uid[11] ^ uid[12] ^
 						uid[13])) {
-					dev_err(priv->device,
+					dev_err(&priv->dev,
 						"st25r391x_do_select_nfca - UID CT/BCC error SAK = %#2hhx, uid = CT=%.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx) CT=%.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx) %.02hhx %.02hhx %.02hhx %.02hhx BCC=%.02hhx (=%.02hhx)",
 						buffer[0], uid[0], uid[1],
 						uid[2], uid[3], uid[4],
@@ -437,7 +437,7 @@ static s32 st25r391x_nfca_reqa(struct st25r391x_i2c_data *priv, u8 atqa[])
 	do {
 		result = st25r391x_set_iso14443a_mode(i2c);
 		if (result < 0) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_nfca_reqa: failed to set iso14443a mode: %d",
 				result);
 			break;
@@ -446,7 +446,7 @@ static s32 st25r391x_nfca_reqa(struct st25r391x_i2c_data *priv, u8 atqa[])
 		// Enable Tx & Rx
 		result = st25r391x_enable_tx_and_rx(i2c);
 		if (result < 0) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_nfca_reqa: failed to enable tx and rx: %d",
 				result);
 			break;
@@ -462,7 +462,7 @@ static s32 st25r391x_nfca_reqa(struct st25r391x_i2c_data *priv, u8 atqa[])
 		result = st25r391x_direct_command(
 			i2c, ST25R391X_TRANSMIT_REQA_COMMAND_CODE);
 		if (result < 0) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_nfca_reqa: failed to send Transmit REQA command %d",
 				result);
 			break;
@@ -484,7 +484,7 @@ static s32 st25r391x_nfca_reqa(struct st25r391x_i2c_data *priv, u8 atqa[])
 
 		result = st25r391x_read_fifo(i2c, 2, atqa, NULL);
 		if (result < 0) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_nfca_reqa: Read FIFO failed");
 			break;
 		}

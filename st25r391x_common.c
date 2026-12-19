@@ -149,7 +149,7 @@ s32 st25r391x_turn_field_on(struct st25r391x_i2c_data *priv)
 
 	result = st25r391x_turn_oscillator_on(i2c, ints);
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err(&priv->dev,
 			"st25r391x_turn_field_on: Failed to turn oscillator on: %d",
 			result);
 		return result;
@@ -162,7 +162,7 @@ s32 st25r391x_turn_field_on(struct st25r391x_i2c_data *priv)
 	result = st25r391x_direct_command(
 		i2c, ST25R391X_ADJUST_REGULATORS_COMMAND_CODE);
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err(&priv->dev,
 			"st25r391x_turn_field_on: Failed to send adjust regulators command code %d",
 			result);
 		return result;
@@ -171,14 +171,14 @@ s32 st25r391x_turn_field_on(struct st25r391x_i2c_data *priv)
 		i2c, ints, 0, ST25R391X_TIMER_AND_NFC_INTERRUPT_REGISTER_l_dct,
 		0, 0, 10000); // TODO: check timeout
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err(&priv->dev,
 			"st25r391x_turn_field_on: Time out waiting for interrupt bit (adjust regulators command)");
 		return result;
 	}
 	// STOP & Reset RX Gain
 	result = st25r391x_direct_command(i2c, ST25R391X_STOP_ALL_COMMAND_CODE);
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err(&priv->dev,
 			"st25r391x_turn_field_on: Failed to send stop command code %d",
 			result);
 		return result;
@@ -186,7 +186,7 @@ s32 st25r391x_turn_field_on(struct st25r391x_i2c_data *priv)
 	result = st25r391x_direct_command(i2c,
 					  ST25R391X_RESET_RX_GAIN_COMMAND_CODE);
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err(&priv->dev,
 			"st25r391x_turn_field_on: Failed to send reset rx gain command code %d",
 			result);
 		return result;
@@ -194,7 +194,7 @@ s32 st25r391x_turn_field_on(struct st25r391x_i2c_data *priv)
 	// Perform collision avoidance and turn field on
 	result = st25r391x_perform_collision_avoidance(i2c, ints);
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err(&priv->dev,
 			"st25r391x_turn_field_on: Failed to perform collision avoidance: %d (will not abort)",
 			result);
 	}

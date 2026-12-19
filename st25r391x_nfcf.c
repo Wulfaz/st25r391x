@@ -86,7 +86,7 @@ static s32 st25r391x_nfcf_poll(struct st25r391x_i2c_data *priv,
 	do {
 		result = st25r391x_set_nfcf_mode(i2c);
 		if (result < 0) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_nfcf_poll: Failed to set nfcf mode: %d",
 				result);
 			break;
@@ -95,7 +95,7 @@ static s32 st25r391x_nfcf_poll(struct st25r391x_i2c_data *priv,
 		// Enable Tx & Rx
 		result = st25r391x_enable_tx_and_rx(i2c);
 		if (result < 0) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"st25r391x_nfcf_poll: : Failed to enable tx and rx: %d",
 				result);
 			break;
@@ -111,7 +111,7 @@ static s32 st25r391x_nfcf_poll(struct st25r391x_i2c_data *priv,
 		if (result < 0)
 			break;
 
-		dev_err(priv->device, "st25r391x_nfcf_poll, got %d bytes",
+		dev_err(&priv->dev, "st25r391x_nfcf_poll, got %d bytes",
 			result);
 		result = -1;
 	} while (0);

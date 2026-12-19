@@ -96,7 +96,7 @@ static int st25r391x_open(struct inode *inode, struct file *file);
 static int st25r391x_release(struct inode *inode, struct file *file);
 static ssize_t st25r391x_read(struct file *file, char __user *buffer,
 			      size_t len, loff_t *offset);
-static unsigned int st25r391x_poll(struct file *file, poll_table *wait);
+static __poll_t st25r391x_poll(struct file *file, poll_table *wait);
 static long st25r391x_unlocked_ioctl(struct file *file, unsigned int,
 				     unsigned long);
 
@@ -381,10 +381,11 @@ static void st25r391x_do_poll(struct work_struct *work)
 	}
 }
 
-// Whether the timer may schedule the polling work.
+// Whether the timer may schedule the polling work: the device is opened
+// and the reader is not gone.
 static bool st25r391x_polling_enabled(struct st25r391x_i2c_data *priv)
 {
-	return READ_ONCE(priv->polling);
+	return READ_ONCE(priv->polling) && !READ_ONCE(priv->gone);
 }
 
 static void st25r391x_polling_timer_cb(struct timer_list *t)
@@ -438,6 +439,12 @@ static int st25r391x_open(struct inode *inode, struct file *file)
 
 	if (mutex_lock_interruptible(&priv->open_lock))
 		return -ERESTARTSYS;
+	// The device node is gone with the reader, but an inode opened before
+	// still leads here.
+	if (priv->gone) {
+		mutex_unlock(&priv->open_lock);
+		return -ENODEV;
+	}
 	if (priv->opened) {
 		mutex_unlock(&priv->open_lock);
 		return -EBUSY;
@@ -465,16 +472,20 @@ static int st25r391x_release(struct inode *inode, struct file *file)
 
 	mutex_lock(&priv->open_lock);
 	WRITE_ONCE(priv->polling, false); // the timer no longer schedules the work
-	mutex_lock(&priv->command_lock);
-	priv->mode = mode_idle;
-	mutex_unlock(&priv->command_lock);
-	stop_polling(priv);
+	// Once the reader is gone, remove() stopped the polling and turned the
+	// field off; the I2C client may be freed.
+	if (!priv->gone) {
+		mutex_lock(&priv->command_lock);
+		priv->mode = mode_idle;
+		mutex_unlock(&priv->command_lock);
+		stop_polling(priv);
 
-	// Do not leave the RF field on when the client goes away.
-	mutex_lock(&priv->command_lock);
-	if (priv->field_on)
-		(void)st25r391x_turn_field_off(priv);
-	mutex_unlock(&priv->command_lock);
+		// Do not leave the RF field on when the client goes away.
+		mutex_lock(&priv->command_lock);
+		if (priv->field_on)
+			(void)st25r391x_turn_field_off(priv);
+		mutex_unlock(&priv->command_lock);
+	}
 	// Only now may an open() reset the state: no work runs any more.
 	priv->opened = false;
 	mutex_unlock(&priv->open_lock);
@@ -492,8 +503,11 @@ static ssize_t st25r391x_read(struct file *file, char __user *buffer,
 	// sleeping (wait_event, copy_to_user).
 	if (wait_event_interruptible(priv->read_wq,
 				     READ_ONCE(priv->read_buffer_head) !=
-					     READ_ONCE(priv->read_buffer_tail)))
+						     READ_ONCE(priv->read_buffer_tail) ||
+					     READ_ONCE(priv->gone)))
 		return -ERESTARTSYS;
+	if (READ_ONCE(priv->gone))
+		return -ENODEV;
 	if (mutex_lock_interruptible(&priv->read_lock))
 		return -ERESTARTSYS;
 	/* Read index before reading contents at that index. */
@@ -576,7 +590,7 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 		if (payload_len <
 		    offsetofend(struct nfc_discover_mode_request_message_payload,
 				flags)) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"NFC_DISCOVER_MODE_REQUEST_MESSAGE_TYPE: payload too short (%d bytes)\n",
 				payload_len);
 			break;
@@ -601,7 +615,7 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 				    sizeof(struct nfc_message_header));
 		u16 id_len = payload_len > 0 ? payload_len - 1 : 0;
 		if (payload_len < 1) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"NFC_SELECT_TAG_MESSAGE_TYPE: empty payload\n");
 			break;
 		}
@@ -611,7 +625,7 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 			    payload->tag_id.iso14443a.uid_len >
 				    sizeof(payload->tag_id.iso14443a.uid) ||
 			    id_len < 1 + payload->tag_id.iso14443a.uid_len) {
-				dev_err(priv->device,
+				dev_err(&priv->dev,
 					"NFC_SELECT_TAG_MESSAGE_TYPE: bad ISO 14443-A uid\n");
 				break;
 			}
@@ -619,7 +633,7 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 			    id_len < sizeof(payload->tag_id.iso14443b)) ||
 			   (payload->tag_type == NFC_TAG_TYPE_ST25TB &&
 			    id_len < sizeof(payload->tag_id.st25tb))) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"NFC_SELECT_TAG_MESSAGE_TYPE: payload too short (%d bytes)\n",
 				payload_len);
 			break;
@@ -647,7 +661,7 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 			       (const void *)payload->tag_id.st25tb.uid,
 			       sizeof(payload->tag_id.st25tb.uid));
 		} else {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"NFC_SELECT_TAG_MESSAGE_TYPE: unexpected tag type %d\n",
 				payload->tag_type);
 			break;
@@ -663,7 +677,7 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 		const struct nfc_transceive_frame_request_message_payload
 			*payload;
 		if (priv->mode != mode_selected) {
-			dev_err(priv->device,
+			dev_err(&priv->dev,
 				"NFC_TRANSCEIVE_FRAME_REQUEST_MESSAGE_TYPE: unexpected message, tag must be selected first (mode=%d)\n",
 				priv->mode);
 			st25r391x_send_transceive_error(priv);
@@ -691,7 +705,7 @@ static void st25r391x_write_process_packet(struct st25r391x_i2c_data *priv,
 			if (payload_len < header_len ||
 			    data_len > sizeof(payload->tx_data) ||
 			    tx_bytes > data_len) {
-				dev_err(priv->device,
+				dev_err(&priv->dev,
 					"NFC_TRANSCEIVE_FRAME_REQUEST_MESSAGE_TYPE: bad length (payload %d, tx_count %d)\n",
 					payload_len, payload->tx_count);
 				st25r391x_send_transceive_error(priv);
@@ -747,12 +761,19 @@ static ssize_t st25r391x_write(struct file *file, const char __user *buffer,
 	for (;;) {
 		if (mutex_lock_interruptible(&priv->command_lock))
 			return -ERESTARTSYS;
+		// remove() sets gone under command_lock: if it is not set, the
+		// work this message may schedule is stopped by remove().
+		if (priv->gone) {
+			mutex_unlock(&priv->command_lock);
+			return -ENODEV;
+		}
 		if (!priv->running_command)
 			break;
 		mutex_unlock(&priv->command_lock);
 		if (wait_event_interruptible(
 			    priv->write_wq,
-			    READ_ONCE(priv->running_command) == 0))
+			    READ_ONCE(priv->running_command) == 0 ||
+				    READ_ONCE(priv->gone)))
 			return -ERESTARTSYS;
 	}
 	do {
@@ -801,20 +822,23 @@ static ssize_t st25r391x_write(struct file *file, const char __user *buffer,
 	return written_count;
 }
 
-static unsigned int st25r391x_poll(struct file *file, poll_table *wait)
+static __poll_t st25r391x_poll(struct file *file, poll_table *wait)
 {
 	struct st25r391x_i2c_data *priv =
 		(struct st25r391x_i2c_data *)file->private_data;
-	unsigned int mask = 0;
+	__poll_t mask = 0;
 
 	poll_wait(file, &priv->read_wq, wait);
 	poll_wait(file, &priv->write_wq, wait);
+	if (READ_ONCE(priv->gone)) {
+		return EPOLLHUP | EPOLLERR;
+	}
 	if (READ_ONCE(priv->read_buffer_head) !=
 	    READ_ONCE(priv->read_buffer_tail)) {
-		mask |= POLLIN | POLLRDNORM;
+		mask |= EPOLLIN | EPOLLRDNORM;
 	}
 	if (READ_ONCE(priv->running_command) == 0) {
-		mask |= POLLOUT | POLLWRNORM;
+		mask |= EPOLLOUT | EPOLLWRNORM;
 	}
 
 	return mask;
@@ -855,6 +879,13 @@ static struct file_operations st25r391x_fops = {
 // Probing, initialization and cleanup
 // ========================================================================== //
 
+// Called once the last reference to dev is given back (see
+// st25r391x_i2c_data).
+static void st25r391x_dev_release(struct device *dev)
+{
+	kfree(container_of(dev, struct st25r391x_i2c_data, dev));
+}
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0)
 static int st25r391x_i2c_probe(struct i2c_client *i2c,
 			       const struct i2c_device_id *id)
@@ -864,13 +895,11 @@ static int st25r391x_i2c_probe(struct i2c_client *i2c)
 {
 	struct device *dev = &i2c->dev;
 	struct st25r391x_i2c_data *priv;
+	struct class *class;
+	dev_t chrdev;
 	int err;
 	s32 result;
 	u8 buffer[2];
-
-	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
-	if (!priv)
-		return -ENOMEM;
 
 	// Set default
 	result = st25r391x_direct_command(i2c,
@@ -915,7 +944,7 @@ static int st25r391x_i2c_probe(struct i2c_client *i2c)
 		dev_err(dev,
 			"st25r391x_i2c_probe: Unexpected identity register value %d",
 			result);
-		return -1;
+		return -ENODEV;
 	}
 
 	// Adjust regulators
@@ -936,7 +965,11 @@ static int st25r391x_i2c_probe(struct i2c_client *i2c)
 		return result;
 	}
 
-	i2c_set_clientdata(i2c, priv);
+	// Not devm: an open file may outlive the binding (see
+	// st25r391x_i2c_data).
+	priv = kzalloc(sizeof(*priv), GFP_KERNEL);
+	if (!priv)
+		return -ENOMEM;
 	priv->i2c = i2c;
 
 	// Everything the file operations and remove() use is ready before
@@ -951,79 +984,99 @@ static int st25r391x_i2c_probe(struct i2c_client *i2c)
 	timer_setup(&priv->polling_timer, st25r391x_polling_timer_cb, 0);
 
 	// Register device.
-	err = alloc_chrdev_region(&priv->chrdev, 0, 2, DEVICE_NAME);
+	err = alloc_chrdev_region(&chrdev, 0, 2, DEVICE_NAME);
 	if (err < 0) {
 		dev_err(dev,
 			"st25r391x_i2c_probe: Failed to register character device: %d",
 			err);
-		st25r391x_i2c_remove(i2c);
-		return err;
+		goto free_priv;
 	}
+	priv->chrdev = chrdev;
 
 	// Create device class
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)
-	priv->st25r391x_class = class_create(THIS_MODULE, DEVICE_NAME);
+	class = class_create(THIS_MODULE, DEVICE_NAME);
 #else
-	priv->st25r391x_class = class_create(DEVICE_NAME);
+	class = class_create(DEVICE_NAME);
 #endif
-	if (IS_ERR(priv->st25r391x_class)) {
-		err = PTR_ERR(priv->st25r391x_class);
+	if (IS_ERR(class)) {
+		err = PTR_ERR(class);
 		dev_err(dev, "st25r391x_i2c_probe: class_create failed: %d",
 			err);
-		st25r391x_i2c_remove(i2c);
-		return err;
+		goto unregister_chrdev;
 	}
+	priv->st25r391x_class = class;
+
+	// From here, dev owns priv: put_device() frees it.
+	device_initialize(&priv->dev);
+	priv->dev.class = class;
+	priv->dev.parent = dev;
+	priv->dev.devt = chrdev;
+	priv->dev.release = st25r391x_dev_release;
+	err = dev_set_name(&priv->dev, DEVICE_NAME "%d", MINOR(chrdev));
+	if (err)
+		goto put_dev;
 
 	cdev_init(&priv->cdev, &st25r391x_fops);
-
-	err = cdev_add(&priv->cdev, priv->chrdev, 1);
+	priv->cdev.owner = THIS_MODULE;
+	err = cdev_device_add(&priv->cdev, &priv->dev);
 	if (err) {
-		dev_err(dev, "st25r391x_i2c_probe: Failed to add cdev: %d",
+		dev_err(dev, "st25r391x_i2c_probe: Failed to add the device: %d",
 			err);
-		st25r391x_i2c_remove(i2c);
-		return err;
+		goto put_dev;
 	}
-
-	priv->device = device_create(priv->st25r391x_class, dev, priv->chrdev,
-				     NULL,
-				     /* no additional data */ DEVICE_NAME "%d",
-				     MINOR(priv->chrdev));
-	if (IS_ERR(priv->device)) {
-		err = PTR_ERR(priv->device);
-		dev_err(dev, "st25r391x_i2c_probe: Failed to create device: %d",
-			err);
-		st25r391x_i2c_remove(i2c);
-		return err;
-	}
+	i2c_set_clientdata(i2c, priv);
 
 	return 0;
+
+put_dev:
+	put_device(&priv->dev);
+	priv = NULL; // freed by st25r391x_dev_release()
+	class_destroy(class);
+unregister_chrdev:
+	unregister_chrdev_region(chrdev, 2);
+free_priv:
+	kfree(priv);
+	return err;
 }
 
+// Unbinding (rmmod, or the overlay or the I2C device removed) while the
+// device may be open. Invariants, for a file that stays open:
+// - gone is set under open_lock and command_lock: open() and write() check
+//   it under these locks, so none of them schedules the work once
+//   stop_polling() below has run;
+// - the readers and writers sleeping are woken: they return ENODEV, and
+//   poll() EPOLLHUP | EPOLLERR;
+// - the device node goes before the polling stops; the field is turned
+//   off, then i2c is no longer used.
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6,1,0)
 static int st25r391x_i2c_remove(struct i2c_client *client)
 #else
 static void st25r391x_i2c_remove(struct i2c_client *client)
 #endif
 {
-	struct st25r391x_i2c_data *priv;
-	priv = i2c_get_clientdata(client);
+	struct st25r391x_i2c_data *priv = i2c_get_clientdata(client);
+	struct class *class = priv->st25r391x_class;
+	dev_t chrdev = priv->chrdev;
 
-	if (priv->chrdev) {
-		if (priv->st25r391x_class) {
-			if (priv->cdev.ops) {
-				device_destroy(priv->st25r391x_class,
-					       MKDEV(MAJOR(priv->chrdev),
-						     MINOR(priv->chrdev)));
-				cdev_del(&priv->cdev);
-			}
-			class_destroy(priv->st25r391x_class);
-		}
-		unregister_chrdev_region(priv->chrdev, 2);
-	}
+	mutex_lock(&priv->open_lock);
+	mutex_lock(&priv->command_lock);
+	WRITE_ONCE(priv->gone, true);
+	mutex_unlock(&priv->command_lock);
+	mutex_unlock(&priv->open_lock);
+	wake_up_interruptible(&priv->read_wq);
+	wake_up_interruptible(&priv->write_wq);
 
-	timer_delete_sync(&priv->polling_timer);
-	cancel_work_sync(&priv->polling_work);
-	timer_delete_sync(&priv->polling_timer); // the work may have restarted it
+	cdev_device_del(&priv->cdev, &priv->dev);
+	stop_polling(priv);
+	mutex_lock(&priv->command_lock);
+	if (priv->field_on)
+		(void)st25r391x_turn_field_off(priv);
+	mutex_unlock(&priv->command_lock);
+
+	put_device(&priv->dev); // priv may be freed from here
+	class_destroy(class);
+	unregister_chrdev_region(chrdev, 2);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6,1,0)
 	return 0;
