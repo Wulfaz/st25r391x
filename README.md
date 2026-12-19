@@ -45,7 +45,7 @@ Bookworm and later) and add/enable if required
 the following params and overlays:
 
     dtparam=i2c_arm=on
-    dtoverlay=cr14
+    dtoverlay=st25r391x
 
 You might want to review changes before rebooting.
 
