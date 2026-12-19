@@ -57,3 +57,19 @@ Driver creates device /dev/nfc0
 
 The interface was developed with companion Python library
 [pynfcdev](https://github.com/pguyot/pynfcdev).
+
+Messages travel both ways as a 3-byte header (type, then payload length,
+16 bits little endian) followed by the payload; `nfc.h` lists them. Only one
+client may open the device at a time: a second open() fails with EBUSY.
+
+write() takes the bytes of one message at most per call, and may return less
+than it was given: write the rest again. It fails with:
+
+- EMSGSIZE when the header announces a payload longer than 1282 bytes
+  (1285 bytes with the header): the header is dropped and the next byte
+  written is read as a new header;
+- ENODEV once the reader is gone (driver unbound); read() fails with ENODEV
+  too, and poll() reports POLLHUP and POLLERR.
+
+While a transceive request is pending, write() waits, and poll() does not
+report POLLOUT.
