@@ -381,10 +381,16 @@ static void st25r391x_do_poll(struct work_struct *work)
 	}
 }
 
+// Whether the timer may schedule the polling work.
+static bool st25r391x_polling_enabled(struct st25r391x_i2c_data *priv)
+{
+	return READ_ONCE(priv->polling);
+}
+
 static void st25r391x_polling_timer_cb(struct timer_list *t)
 {
 	struct st25r391x_i2c_data *priv = timer_container_of(priv, t, polling_timer);
-	if (priv->opened) {
+	if (st25r391x_polling_enabled(priv)) {
 		schedule_work(&priv->polling_work);
 	}
 }
@@ -401,10 +407,22 @@ static void stop_polling_timer(struct st25r391x_i2c_data *priv)
 	timer_delete_sync(&priv->polling_timer);
 }
 
+// Waits until neither the timer nor the work runs or is pending. Callers
+// first make st25r391x_polling_enabled() false: the timer callback then no
+// longer schedules the work, but a work already running may still re-arm
+// the timer once, hence the second timer_delete_sync() after
+// cancel_work_sync().
+static void stop_polling(struct st25r391x_i2c_data *priv)
+{
+	timer_delete_sync(&priv->polling_timer);
+	cancel_work_sync(&priv->polling_work);
+	timer_delete_sync(&priv->polling_timer);
+}
+
 static void trigger_polling_work(struct st25r391x_i2c_data *priv)
 {
 	timer_delete_sync(&priv->polling_timer);
-	if (priv->opened) {
+	if (st25r391x_polling_enabled(priv)) {
 		schedule_work(&priv->polling_work);
 	}
 }
@@ -417,42 +435,49 @@ static int st25r391x_open(struct inode *inode, struct file *file)
 {
 	struct st25r391x_i2c_data *priv;
 	priv = container_of(inode->i_cdev, struct st25r391x_i2c_data, cdev);
-	file->private_data = priv;
 
-	mutex_lock(&priv->command_lock);
+	if (mutex_lock_interruptible(&priv->open_lock))
+		return -ERESTARTSYS;
 	if (priv->opened) {
-		mutex_unlock(&priv->command_lock);
+		mutex_unlock(&priv->open_lock);
 		return -EBUSY;
 	}
-	priv->opened = 1;
+	priv->opened = true;
+	file->private_data = priv;
+	// The polling is stopped (never started, or stopped by release()).
+	mutex_lock(&priv->command_lock);
 	priv->running_command = 0;
 	priv->write_offset = 0;
 	priv->read_buffer_head = 0;
 	priv->read_buffer_tail = 0;
 	priv->mode = mode_idle;
 	mutex_unlock(&priv->command_lock);
+	WRITE_ONCE(priv->polling, true);
+	mutex_unlock(&priv->open_lock);
 
 	return 0;
 }
 
+// The last close of the file: no read(), write() or poll() runs on it.
 static int st25r391x_release(struct inode *inode, struct file *file)
 {
-	struct st25r391x_i2c_data *priv;
-	priv = container_of(inode->i_cdev, struct st25r391x_i2c_data, cdev);
+	struct st25r391x_i2c_data *priv = file->private_data;
 
+	mutex_lock(&priv->open_lock);
+	WRITE_ONCE(priv->polling, false); // the timer no longer schedules the work
 	mutex_lock(&priv->command_lock);
-	priv->opened = 0; // the timer no longer schedules the work
 	priv->mode = mode_idle;
 	mutex_unlock(&priv->command_lock);
-	stop_polling_timer(priv);
-	cancel_work_sync(&priv->polling_work);
-	stop_polling_timer(priv); // the work may have restarted it
+	stop_polling(priv);
 
 	// Do not leave the RF field on when the client goes away.
 	mutex_lock(&priv->command_lock);
 	if (priv->field_on)
 		(void)st25r391x_turn_field_off(priv);
 	mutex_unlock(&priv->command_lock);
+	// Only now may an open() reset the state: no work runs any more.
+	priv->opened = false;
+	mutex_unlock(&priv->open_lock);
 
 	return 0;
 }
@@ -919,6 +944,7 @@ static int st25r391x_i2c_probe(struct i2c_client *i2c)
 	spin_lock_init(&priv->producer_lock);
 	mutex_init(&priv->read_lock);
 	mutex_init(&priv->command_lock);
+	mutex_init(&priv->open_lock);
 	init_waitqueue_head(&priv->read_wq);
 	init_waitqueue_head(&priv->write_wq);
 	INIT_WORK(&priv->polling_work, st25r391x_do_poll);

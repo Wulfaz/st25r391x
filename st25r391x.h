@@ -120,7 +120,14 @@ struct st25r391x_i2c_data {
 	int write_offset; // current offset in write buffer
 	char write_buffer[MAX_PACKET_SIZE];
 	struct mutex command_lock; // locks mode and params
-	bool opened; // whether the device is opened
+	// Serializes open() and release(), and protects opened. release()
+	// holds it until the polling is stopped: an open() that follows a
+	// close() closely waits for it, then resets the state it may reset.
+	struct mutex open_lock;
+	bool opened; // a file is open (a single client at a time)
+	// The timer and the work may poll (the device is opened); read by the
+	// timer callback, which cannot take a mutex.
+	bool polling;
 	bool field_on; // whether field is on
 	bool running_command; // whether we're currently running a command
 	enum st25r391x_mode mode;
