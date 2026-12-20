@@ -22,31 +22,55 @@
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 #include <linux/circ_buf.h>
+#include <linux/kernel.h>
+#include <linux/string.h>
 
 #include "st25r391x.h"
 #include "st25r391x_dev.h"
 
-void st25r391x_write_to_device(struct st25r391x_i2c_data *priv, const u8 *data,
-			       int count)
+// Copies count bytes to the read buffer at head, wrapping at its end, and
+// returns the head that follows them.
+static unsigned long st25r391x_copy_to_buffer(struct st25r391x_i2c_data *priv,
+					      unsigned long head,
+					      const void *data, size_t count)
 {
-	int ix;
+	size_t first = min_t(size_t, count, CIRCULAR_BUFFER_SIZE - head);
+
+	memcpy(&priv->read_buffer[head], data, first);
+	memcpy(priv->read_buffer, (const u8 *)data + first, count - first);
+	return (head + count) & (CIRCULAR_BUFFER_SIZE - 1);
+}
+
+// Queues a message (header, then payload) for read(). The head is published
+// once the whole message is in the buffer: a reader never sees part of a
+// message. A message that does not fit is dropped whole.
+void st25r391x_write_to_device(struct st25r391x_i2c_data *priv,
+			       u8 message_type, const void *payload,
+			       u16 payload_len)
+{
+	struct nfc_message_header header = {
+		.message_type = message_type,
+		.payload_length = payload_len,
+	};
+	unsigned long head;
+	unsigned long tail;
+
 	spin_lock(&priv->producer_lock);
-	for (ix = 0; ix < count; ix++) {
-		unsigned long head = priv->read_buffer_head;
-		/* The spin_unlock() and next spin_lock() provide needed ordering. */
-		unsigned long tail = READ_ONCE(priv->read_buffer_tail);
-		if (CIRC_SPACE(head, tail, CIRCULAR_BUFFER_SIZE) >=
-		    count - ix) {
-			priv->read_buffer[head] = data[ix];
-			smp_store_release(&priv->read_buffer_head,
-					  (head + 1) &
-						  (CIRCULAR_BUFFER_SIZE - 1));
-		} else {
-			dev_err(&priv->i2c->dev,
-				"Not writing to device as circular buffer would overflow");
-			break;
-		}
+	head = priv->read_buffer_head;
+	/* Read tail before writing contents at head. */
+	tail = smp_load_acquire(&priv->read_buffer_tail);
+	if (CIRC_SPACE(head, tail, CIRCULAR_BUFFER_SIZE) <
+	    sizeof(header) + payload_len) {
+		dev_err_ratelimited(&priv->i2c->dev,
+			"Not writing to device as circular buffer would overflow");
+	} else {
+		head = st25r391x_copy_to_buffer(priv, head, &header,
+						sizeof(header));
+		head = st25r391x_copy_to_buffer(priv, head, payload,
+						payload_len);
+		/* Finish writing contents before publishing the new head. */
+		smp_store_release(&priv->read_buffer_head, head);
+		wake_up_interruptible(&priv->read_wq);
 	}
-	wake_up_interruptible(&priv->read_wq);
 	spin_unlock(&priv->producer_lock);
 }

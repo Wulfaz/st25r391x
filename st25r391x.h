@@ -23,12 +23,14 @@
 #define ST25R391X_H
 
 #include <linux/cdev.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/i2c.h>
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/timer.h>
 #include <linux/types.h>
+#include <linux/version.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 
@@ -45,6 +47,18 @@ enum st25r391x_mode {
 };
 
 #define MAX_PACKET_SIZE 1285
+
+/*
+ * Sleeps between min_us and max_us microseconds. The polling work sleeps so
+ * 100 times a second: in TASK_IDLE it is not counted in the load average,
+ * as it would be with usleep_range (TASK_UNINTERRUPTIBLE).
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 17, 0)
+#define st25r391x_usleep_idle(min_us, max_us) \
+	usleep_range_state((min_us), (max_us), TASK_IDLE)
+#else
+#define st25r391x_usleep_idle(min_us, max_us) usleep_range((min_us), (max_us))
+#endif
 #define CIRCULAR_BUFFER_SIZE 8192
 
 // Data structures
@@ -87,17 +101,26 @@ union st25r391x_mode_params {
 	struct st25r391x_transceive_frame_params transceive_frame;
 };
 
+// Lifetime: the structure lives as long as dev, its device (/dev/nfc0).
+// probe() holds a reference, given back by remove(); the cdev holds one
+// until the last open file of the device is closed (cdev_device_add()). An
+// open file may thus outlive remove(): its operations then see gone, and
+// must not touch i2c, which remove() leaves to be freed. Nor may they log on
+// dev: remove() destroys its class, which dev_err() reads.
 struct st25r391x_i2c_data {
+	// Used by probe(), remove() and the polling, and, while the reader is
+	// not gone, by write() and release() (st25r391x_transition_to_idle(),
+	// the field turned off).
 	struct i2c_client *i2c;
 	struct st25r391x_interrupts ints;
 	dev_t chrdev;
 	struct class *st25r391x_class;
 	struct cdev cdev;
-	struct device *device;
+	struct device dev;
 	struct timer_list polling_timer;
 	struct work_struct polling_work;
 	spinlock_t producer_lock;
-	spinlock_t consumer_lock;
+	struct mutex read_lock; // one reader copies at a time (read may sleep)
 	wait_queue_head_t read_wq;
 	wait_queue_head_t write_wq;
 	int read_buffer_head;
@@ -106,9 +129,22 @@ struct st25r391x_i2c_data {
 	int write_offset; // current offset in write buffer
 	char write_buffer[MAX_PACKET_SIZE];
 	struct mutex command_lock; // locks mode and params
-	unsigned opened : 1; // whether the device is opened
-	unsigned field_on : 1; // whether field is on
-	unsigned running_command : 1; // whether we're currently running a command
+	// Serializes open() and release(), and protects opened. release()
+	// holds it until the polling is stopped: an open() that follows a
+	// close() closely waits for it, then resets the state it may reset.
+	struct mutex open_lock;
+	bool opened; // a file is open (a single client at a time)
+	// The timer and the work may poll (the device is opened); read by the
+	// timer callback, which cannot take a mutex.
+	bool polling;
+	// The reader is gone (driver unbound): no more polling, and the file
+	// operations fail with ENODEV. Set under open_lock and command_lock.
+	bool gone;
+	bool field_on; // whether field is on
+	// A transceive message waits for the polling work: write() waits and
+	// poll() reports no EPOLLOUT until it is run. Written under
+	// command_lock, read without it by poll() and by write() to wait.
+	bool running_command;
 	enum st25r391x_mode mode;
 	union st25r391x_mode_params mode_params;
 };

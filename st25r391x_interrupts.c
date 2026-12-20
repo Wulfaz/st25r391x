@@ -20,6 +20,7 @@
  */
 
 #include "st25r391x_interrupts.h"
+#include "st25r391x.h"
 
 #include <linux/delay.h>
 #include <linux/timekeeping.h>
@@ -50,6 +51,7 @@ int st25r391x_polling_wait_for_interrupt_bit(
 	int sleep_min = timeout_usec >= 2000 ? 1000 : timeout_usec / 2;
 	u64 timeout_ktime_ns = ktime_get_ns() + (timeout_usec * 1000);
 	u8 masks[4];
+	u8 read[4];
 	u8 base_addr = ST25R391X_MAIN_INTERRUPT_REGISTER;
 	u8 count = 4;
 	u8 start_index = 0;
@@ -88,15 +90,24 @@ int st25r391x_polling_wait_for_interrupt_bit(
 				return 0;
 			}
 		}
-		usleep_range(sleep_min, sleep_min * 2);
+		// TASK_IDLE: this wait (100 times a second) is not counted
+		// in the load average, unlike usleep_range.
+		st25r391x_usleep_idle(sleep_min, sleep_min * 2);
 		do {
 			// Busy loop on bus
 			result = i2c_smbus_read_i2c_block_data(
 				i2c,
 				(base_addr + start_index) |
 					ST25R391X_REGISTER_READ_MODE,
-				count, ints->flags + start_index);
+				count, read);
 		} while (result < 0 && ktime_get_ns() < timeout_ktime_ns);
+		// Reading clears the interrupt registers: keep the bits seen
+		// while waiting for other ones (callers clear the bits they wait
+		// for before starting an operation).
+		if (result >= 0) {
+			for (ix = 0; ix < count; ix++)
+				ints->flags[start_index + ix] |= read[ix];
+		}
 	} while (ktime_get_ns() < timeout_ktime_ns);
 
 	return -1;

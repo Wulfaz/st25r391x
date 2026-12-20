@@ -25,6 +25,8 @@
 #	include <stdarg.h>
 #endif
 
+#include <linux/slab.h>
+
 #include "st25r391x_i2c.h"
 #include "st25r391x_commands.h"
 #include "st25r391x_registers.h"
@@ -37,7 +39,7 @@ s32 st25r391x_read_register_byte(struct i2c_client *i2c, u8 reg)
 			i2c, reg | ST25R391X_REGISTER_READ_MODE);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev, "Could not read register %.02hhXh: %d",
+			dev_err_ratelimited(dev, "Could not read register %.02hhXh: %d",
 				reg, result);
 			break;
 		}
@@ -55,7 +57,7 @@ s32 st25r391x_read_registers_u16(struct i2c_client *i2c, u8 first_reg)
 			buffer);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"Could not read registers %.02hhXh and next (%d)",
 				first_reg, result);
 			break;
@@ -74,7 +76,7 @@ s32 st25r391x_write_register_byte_check(struct i2c_client *i2c, u8 reg,
 			i2c, reg | ST25R391X_REGISTER_WRITE_MODE, value);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_write_register_byte_check: failed to write %#2hhx to register %.02hhXh (%d)",
 				value, reg, result);
 			break;
@@ -84,7 +86,7 @@ s32 st25r391x_write_register_byte_check(struct i2c_client *i2c, u8 reg,
 			i2c, reg | ST25R391X_REGISTER_READ_MODE);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_write_register_byte_check: failed to read register %.02hhXh back (%d)",
 				reg, result);
 			break;
@@ -92,7 +94,7 @@ s32 st25r391x_write_register_byte_check(struct i2c_client *i2c, u8 reg,
 
 		if (((u8)result) != value) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_write_register_byte_check: value mismatch for register %.02hhXh, wrote %#2hhx, read %#2hhx",
 				reg, value, (u8)result);
 			result = -1;
@@ -109,8 +111,11 @@ s32 st25r391x_write_registers_check(struct i2c_client *i2c, u8 first_reg,
 	s32 result;
 	va_list ap;
 	u8 ix;
-	u8 buffer[count];
-	u8 check_buffer[count];
+	// An SMBus block holds I2C_SMBUS_BLOCK_MAX bytes at most.
+	u8 buffer[I2C_SMBUS_BLOCK_MAX];
+	u8 check_buffer[I2C_SMBUS_BLOCK_MAX];
+	if (count > I2C_SMBUS_BLOCK_MAX)
+		return -EINVAL;
 	va_start(ap, count);
 	for (ix = 0; ix < count; ix++) {
 		buffer[ix] = (u8)va_arg(ap, int);
@@ -122,7 +127,7 @@ s32 st25r391x_write_registers_check(struct i2c_client *i2c, u8 first_reg,
 			buffer);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_write_registers_check: failed to write %d registers starting with %.02hhXh (%d)",
 				count, first_reg, result);
 			break;
@@ -133,7 +138,7 @@ s32 st25r391x_write_registers_check(struct i2c_client *i2c, u8 first_reg,
 			check_buffer);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_write_registers_check: failed to read %d registers back starting with %.02hhXh %d",
 				count, first_reg, result);
 			break;
@@ -143,7 +148,7 @@ s32 st25r391x_write_registers_check(struct i2c_client *i2c, u8 first_reg,
 		for (ix = 0; ix < count; ix++) {
 			if (buffer[ix] != check_buffer[ix]) {
 				struct device *dev = &i2c->dev;
-				dev_err(dev,
+				dev_err_ratelimited(dev,
 					"st25r391x_write_registers_check: value mismatch for register %.02hhXh, wrote %#2hhx, read %#2hhx",
 					first_reg + ix, buffer[ix],
 					check_buffer[ix]);
@@ -160,7 +165,11 @@ s32 st25r391x_write_bank_b_registers(struct i2c_client *i2c, u8 first_reg,
 	s32 result;
 	va_list ap;
 	u8 ix;
-	u8 buffer[count + 1];
+	// An SMBus block holds I2C_SMBUS_BLOCK_MAX bytes at most, register
+	// address included.
+	u8 buffer[I2C_SMBUS_BLOCK_MAX];
+	if (count + 1 > I2C_SMBUS_BLOCK_MAX)
+		return -EINVAL;
 	va_start(ap, count);
 	for (ix = 0; ix < count; ix++) {
 		buffer[ix + 1] = (u8)va_arg(ap, int);
@@ -173,7 +182,7 @@ s32 st25r391x_write_bank_b_registers(struct i2c_client *i2c, u8 first_reg,
 			count + 1, buffer);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_write_bank_b_registers: failed to write %d registers starting with %.02hhXh (%d)",
 				count, first_reg, result);
 			return result;
@@ -191,7 +200,7 @@ static s32 st25r391x_set_or_clear_register_bits(struct i2c_client *i2c, u8 reg,
 			i2c, reg | ST25R391X_REGISTER_READ_MODE);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_set_or_clear_register_bits: failed to read register %.02hhXh (%d)",
 				reg, result);
 			break;
@@ -202,7 +211,7 @@ static s32 st25r391x_set_or_clear_register_bits(struct i2c_client *i2c, u8 reg,
 			set ? result | value : result & ~value);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_set_or_clear_register_bits: failed to write register %.02hhXh (%d)",
 				reg, result);
 			break;
@@ -229,7 +238,7 @@ s32 st25r391x_direct_command(struct i2c_client *i2c, u8 cmd)
 			i2c, cmd | ST25R391X_DIRECT_COMMAND_MODE);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_direct_command: could not send direct command %.02hhXh (%d)",
 				cmd, result);
 			break;
@@ -247,7 +256,7 @@ s32 st25r391x_load_fifo(struct i2c_client *i2c, u16 len, const u8 *data)
 				     ST25R391X_REGISTER_READ_MODE);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_load_fifo: failed to read FIFO status registers 1 & 2 (%d)",
 				result);
 			break;
@@ -255,17 +264,31 @@ s32 st25r391x_load_fifo(struct i2c_client *i2c, u16 len, const u8 *data)
 
 		if ((result & 0xF0FF) != 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_load_fifo: read FIFO status registers, but value mismatch. Got %d, expected 0",
 				result);
+			result = -EIO;
 			break;
 		}
 
-		result = i2c_smbus_write_i2c_block_data(
-			i2c, ST25R391X_FIFO_LOAD_MODE, len, data);
+		// One I2C write, the FIFO load mode then the data: the SMBus
+		// block write would stop at 32 bytes (I2C_SMBUS_BLOCK_MAX).
+		{
+			u8 *message = kmalloc(len + 1, GFP_KERNEL);
+			if (!message) {
+				result = -ENOMEM;
+				break;
+			}
+			message[0] = ST25R391X_FIFO_LOAD_MODE;
+			memcpy(message + 1, data, len);
+			result = i2c_master_send(i2c, message, len + 1);
+			kfree(message);
+			if (result >= 0 && result != len + 1)
+				result = -EIO;
+		}
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_load_fifo: could not load FIFO: %d",
 				result);
 			break;
@@ -276,7 +299,7 @@ s32 st25r391x_load_fifo(struct i2c_client *i2c, u16 len, const u8 *data)
 				     ST25R391X_REGISTER_READ_MODE);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_load_fifo: failed to read FIFO status registers 1 & 2 (%d)",
 				result);
 			break;
@@ -284,11 +307,13 @@ s32 st25r391x_load_fifo(struct i2c_client *i2c, u16 len, const u8 *data)
 
 		if (((result & 0xFF) | ((result & 0xC000) >> 6)) != len) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_load_fifo: read FIFO status registers, but value mismatch. Got %d, expected len = %d",
 				result, len);
+			result = -EIO;
 			break;
 		}
+		result = 0;
 	} while (0);
 	return result;
 }
@@ -298,13 +323,15 @@ s32 st25r391x_read_fifo(struct i2c_client *i2c, u16 max_len, u8 *data,
 {
 	s32 result;
 	s32 count;
+	if (status_2_flags)
+		*status_2_flags = 0;
 	do {
 		result = i2c_smbus_read_word_data(
 			i2c, ST25R391X_FIFO_STATUS_1_REGISTER |
 				     ST25R391X_REGISTER_READ_MODE);
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_read_fifo: failed to read FIFO status registers 1 & 2 %d",
 				result);
 			break;
@@ -317,22 +344,39 @@ s32 st25r391x_read_fifo(struct i2c_client *i2c, u16 max_len, u8 *data,
 		if (status_2_flags) {
 			*status_2_flags = (result & 0x3f00) >> 8;
 		}
-		count = (result & 0xff) | ((result & 0xC000) >> 5);
+		// fifo_b[9:8] are bits 7:6 of FIFO status 2 (bits 15:14 here).
+		count = (result & 0xff) | ((result & 0xC000) >> 6);
 
 		if (count > max_len) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_read_fifo: could not read FIFO, got %d bytes but buffer is %d bytes",
 				count, max_len);
 			result = -1;
 			break;
 		}
 
-		result = i2c_smbus_read_i2c_block_data(
-			i2c, ST25R391X_FIFO_READ_MODE, count, data);
+		// The FIFO read mode, then all the bytes: the SMBus block read
+		// would stop at 32 bytes (I2C_SMBUS_BLOCK_MAX).
+		{
+			u8 mode = ST25R391X_FIFO_READ_MODE;
+			struct i2c_msg messages[2] = {
+				{ .addr = i2c->addr,
+				  .flags = 0,
+				  .len = 1,
+				  .buf = &mode },
+				{ .addr = i2c->addr,
+				  .flags = I2C_M_RD,
+				  .len = count,
+				  .buf = data },
+			};
+			result = i2c_transfer(i2c->adapter, messages, 2);
+			if (result >= 0 && result != 2)
+				result = -EIO;
+		}
 		if (result < 0) {
 			struct device *dev = &i2c->dev;
-			dev_err(dev,
+			dev_err_ratelimited(dev,
 				"st25r391x_read_fifo: could not read FIFO: %d",
 				result);
 			break;

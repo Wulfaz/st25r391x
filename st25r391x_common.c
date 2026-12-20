@@ -59,12 +59,12 @@ st25r391x_perform_collision_avoidance(struct i2c_client *i2c,
 			ST25R391X_TIMER_AND_NFC_INTERRUPT_REGISTER_l_cat,
 		0, 0, 20000); // TODO: check timeout
 	if (result < 0) {
-		dev_err(&i2c->dev,
+		dev_err_ratelimited(&i2c->dev,
 			"st25r391x_perform_collision_avoidance: time out waiting for interrupt bits");
 		return result;
 	}
 	if (result & ST25R391X_TIMER_AND_NFC_INTERRUPT_REGISTER_l_cac) {
-		dev_err(&i2c->dev,
+		dev_err_ratelimited(&i2c->dev,
 			"st25r391x_perform_collision_avoidance: collision was detected");
 		return -1;
 	}
@@ -76,9 +76,17 @@ static s32 st25r391x_turn_oscillator_on(struct i2c_client *i2c,
 					struct st25r391x_interrupts *ints)
 {
 	s32 result;
+	bool already_on;
 
 	// Enable oscillator
 	do {
+		// An oscillator already running raises no new interrupt: waiting
+		// for it would time out.
+		result = st25r391x_read_register_byte(
+			i2c, ST25R391X_AUXILIARY_DISPLAY_REGISTER);
+		if (result < 0)
+			break;
+		already_on = result & ST25R391X_AUXILIARY_DISPLAY_REGISTER_osc_ok;
 		st25r391x_clear_interrupts(
 			ints, ST25R391X_MAIN_INTERRUPT_REGISTER_l_osc, 0, 0, 0);
 		result = st25r391x_write_register_byte_check(
@@ -86,7 +94,7 @@ static s32 st25r391x_turn_oscillator_on(struct i2c_client *i2c,
 			ST25R391X_OPERATION_CONTROL_REGISTER_en |
 				ST25R391X_OPERATION_CONTROL_REGISTER_en_fd_c1 |
 				ST25R391X_OPERATION_CONTROL_REGISTER_en_fd_c0);
-		if (result < 0)
+		if (result < 0 || already_on)
 			break;
 		// "Since the start-up time varies with crystal type, temperature and other parameters, the oscillator amplitude is observed and an interrupt is generated when stable oscillator operation is reached."
 		// page 17/157
@@ -101,7 +109,7 @@ static s32 st25r391x_turn_oscillator_on(struct i2c_client *i2c,
 			break;
 		if ((result & ST25R391X_AUXILIARY_DISPLAY_REGISTER_osc_ok) ==
 		    0) {
-			dev_err(&i2c->dev,
+			dev_err_ratelimited(&i2c->dev,
 				"st25r391x_turn_oscillator_on: Auxiliary display register says oscillator is not ok: %d",
 				result);
 			return -1;
@@ -118,7 +126,7 @@ static s32 st25r391x_turn_oscillator_off(struct i2c_client *i2c)
 	result = st25r391x_write_register_byte_check(
 		i2c, ST25R391X_OPERATION_CONTROL_REGISTER, 0);
 	if (result < 0) {
-		dev_err(&i2c->dev,
+		dev_err_ratelimited(&i2c->dev,
 			"st25r391x_turn_oscillator_off: Failed to write operation control register %d",
 			result);
 		return result;
@@ -141,7 +149,7 @@ s32 st25r391x_turn_field_on(struct st25r391x_i2c_data *priv)
 
 	result = st25r391x_turn_oscillator_on(i2c, ints);
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err_ratelimited(&priv->dev,
 			"st25r391x_turn_field_on: Failed to turn oscillator on: %d",
 			result);
 		return result;
@@ -154,7 +162,7 @@ s32 st25r391x_turn_field_on(struct st25r391x_i2c_data *priv)
 	result = st25r391x_direct_command(
 		i2c, ST25R391X_ADJUST_REGULATORS_COMMAND_CODE);
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err_ratelimited(&priv->dev,
 			"st25r391x_turn_field_on: Failed to send adjust regulators command code %d",
 			result);
 		return result;
@@ -163,14 +171,14 @@ s32 st25r391x_turn_field_on(struct st25r391x_i2c_data *priv)
 		i2c, ints, 0, ST25R391X_TIMER_AND_NFC_INTERRUPT_REGISTER_l_dct,
 		0, 0, 10000); // TODO: check timeout
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err_ratelimited(&priv->dev,
 			"st25r391x_turn_field_on: Time out waiting for interrupt bit (adjust regulators command)");
 		return result;
 	}
 	// STOP & Reset RX Gain
 	result = st25r391x_direct_command(i2c, ST25R391X_STOP_ALL_COMMAND_CODE);
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err_ratelimited(&priv->dev,
 			"st25r391x_turn_field_on: Failed to send stop command code %d",
 			result);
 		return result;
@@ -178,7 +186,7 @@ s32 st25r391x_turn_field_on(struct st25r391x_i2c_data *priv)
 	result = st25r391x_direct_command(i2c,
 					  ST25R391X_RESET_RX_GAIN_COMMAND_CODE);
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err_ratelimited(&priv->dev,
 			"st25r391x_turn_field_on: Failed to send reset rx gain command code %d",
 			result);
 		return result;
@@ -186,7 +194,7 @@ s32 st25r391x_turn_field_on(struct st25r391x_i2c_data *priv)
 	// Perform collision avoidance and turn field on
 	result = st25r391x_perform_collision_avoidance(i2c, ints);
 	if (result < 0) {
-		dev_err(priv->device,
+		dev_err_ratelimited(&priv->dev,
 			"st25r391x_turn_field_on: Failed to perform collision avoidance: %d (will not abort)",
 			result);
 	}
@@ -228,12 +236,21 @@ s32 st25r391x_transceive_frame(struct i2c_client *i2c,
 		if (result < 0)
 			break;
 
+		// Before any transmission, and also when only receiving: the flags
+		// of the previous frame must not end the waits below.
+		st25r391x_clear_interrupts(
+			ints,
+			ST25R391X_MAIN_INTERRUPT_REGISTER_l_txe |
+				ST25R391X_MAIN_INTERRUPT_REGISTER_l_rxs |
+				ST25R391X_MAIN_INTERRUPT_REGISTER_l_rxe,
+			0, 0, 0);
+
 		if (tx_count > 0) {
 			result = st25r391x_load_fifo(i2c, tx_bytes_count,
 						     tx_buf);
 			if (result < 0) {
 				struct device *dev = &i2c->dev;
-				dev_err(dev,
+				dev_err_ratelimited(dev,
 					"st25r391x_transceive_frame: failed to load FIFO %d",
 					result);
 				break;
@@ -281,13 +298,6 @@ s32 st25r391x_transceive_frame(struct i2c_client *i2c,
 					break;
 			}
 
-			st25r391x_clear_interrupts(
-				ints,
-				ST25R391X_MAIN_INTERRUPT_REGISTER_l_txe |
-					ST25R391X_MAIN_INTERRUPT_REGISTER_l_rxs |
-					ST25R391X_MAIN_INTERRUPT_REGISTER_l_rxe,
-				0, 0, 0);
-
 			result = st25r391x_direct_command(
 				i2c,
 				flags & transceive_frame_no_crc_tx ?
@@ -306,8 +316,8 @@ s32 st25r391x_transceive_frame(struct i2c_client *i2c,
 
 		if (flags & transceive_frame_tx_only) {
 			if (rx_timeout_usec) {
-				usleep_range(rx_timeout_usec,
-					     rx_timeout_usec + 200);
+				st25r391x_usleep_idle(rx_timeout_usec,
+						      rx_timeout_usec + 200);
 			}
 		} else {
 			// Receive data

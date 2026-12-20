@@ -27,10 +27,11 @@ CFLAGS_st25r391x.o += -std=gnu11 -Wno-vla
 CFLAGS_st25r391x_i2c.o += -std=gnu11 -Wno-vla
 
 all:
-	make -C /lib/modules/$(KERNELRELEASE)/build M=$(PWD) modules
+	$(MAKE) -C /lib/modules/$(KERNELRELEASE)/build M=$(PWD) modules
 
-# Kernel 6.18 headers no longer build X.dtbo from X-overlay.dts: use dtc.
-ifeq ($(firstword $(subst ., ,$(KERNELRELEASE))),6)
+# Kernel 6.18 headers no longer build X.dtbo from X-overlay.dts: use dtc
+# (kernel 6 and later).
+ifeq ($(filter 4 5,$(firstword $(subst ., ,$(KERNELRELEASE)))),)
 all: st25r391x.dtbo
 
 st25r391x.dtbo: st25r391x-overlay.dts
@@ -38,7 +39,7 @@ st25r391x.dtbo: st25r391x-overlay.dts
 endif
 
 clean:
-	make -C /lib/modules/$(KERNELRELEASE)/build M=$(PWD) clean
+	$(MAKE) -C /lib/modules/$(KERNELRELEASE)/build M=$(PWD) clean
 
 install: st25r391x.ko st25r391x.dtbo
 	install -o root -m 755 -d /lib/modules/$(KERNELRELEASE)/kernel/input/misc/
